@@ -14,6 +14,7 @@
 
 #include "usb_audio.h"
 
+#include <math.h>
 #include <string.h>
 
 #include "tusb.h"
@@ -54,12 +55,34 @@ static uint32_t s_sample_rate = USB_SAMPLE_RATE_HZ;  // host-side nominal (48k)
 static int8_t s_mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];   // [0]=master
 static int16_t s_volume[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];  // 1/256 dB
 
+// Linear master gain (Q15: 0..32768 == 0..1.0) applied to the USB stream so the
+// host's volume slider actually attenuates the audio. macOS hands volume to the
+// device when we advertise a Feature Unit volume control, sending full-scale
+// PCM + Set-Volume requests — so we must scale here ourselves. Recomputed only
+// when the host changes volume/mute (rare), so float/powf is fine there; the
+// audio path uses the precomputed integer gain.
+static volatile int32_t s_gain_q15 = 1 << 15;  // default 0 dB = unity
+
+static void usb_recompute_gain(void) {
+    if (s_mute[0]) {  // master mute
+        s_gain_q15 = 0;
+        return;
+    }
+    float db = (float)s_volume[0] / 256.0f;        // UAC2 volume is 1/256 dB
+    float g = powf(10.0f, db / 20.0f);             // dB -> linear
+    int32_t q = (int32_t)(g * 32768.0f + 0.5f);
+    if (q > (1 << 15)) q = 1 << 15;
+    if (q < 0) q = 0;
+    s_gain_q15 = q;
+}
+
 void usb_audio_init(void) {
     memset(&s_fifo, 0, sizeof(s_fifo));
     memset(s_mute, 0, sizeof(s_mute));
     for (size_t i = 0; i < sizeof(s_volume) / sizeof(s_volume[0]); i++) {
         s_volume[i] = 0;  // 0 dB
     }
+    s_gain_q15 = 1 << 15;
     s_sample_rate = USB_SAMPLE_RATE_HZ;
 
     // Init the TinyUSB device stack. rhport 0 on RP2350. Descriptors come from
@@ -72,9 +95,13 @@ void usb_audio_task(void) { tud_task(); }
 uint32_t usb_audio_read(frame_t *dst, uint32_t n) {
     uint32_t avail = usb_fifo_count();
     if (n > avail) n = avail;
+    int32_t gain = s_gain_q15;  // snapshot (host may change it concurrently)
     uint32_t tail = s_fifo.tail;
     for (uint32_t i = 0; i < n; i++) {
-        dst[i] = s_fifo.buf[(tail + i) % USB_FIFO_FRAMES];
+        frame_t f = s_fifo.buf[(tail + i) % USB_FIFO_FRAMES];
+        // Apply the host volume. gain is 0..32768; unity (32768) is a no-op.
+        dst[i].l = (sample_t)(((int32_t)f.l * gain) >> 15);
+        dst[i].r = (sample_t)(((int32_t)f.r * gain) >> 15);
     }
     s_fifo.tail = tail + n;
     return n;
@@ -251,11 +278,13 @@ bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p
     if (request->bEntityID == UAC2_ENTITY_SPK_FEATURE_UNIT) {
         if (request->bControlSelector == AUDIO_FU_CTRL_MUTE) {
             s_mute[request->bChannelNumber] = ((audio_control_cur_1_t *)buf)->bCur;
+            usb_recompute_gain();  // apply to the USB stream
             return true;
         }
         if (request->bControlSelector == AUDIO_FU_CTRL_VOLUME) {
             s_volume[request->bChannelNumber] =
                 (int16_t)tu_le16toh(((audio_control_cur_2_t *)buf)->bCur);
+            usb_recompute_gain();
             return true;
         }
     }

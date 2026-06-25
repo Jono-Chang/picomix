@@ -127,8 +127,6 @@ int main(void) {
            USB_SAMPLE_RATE_HZ, BT_SAMPLE_RATE_HZ);
 
     absolute_time_t next_log = make_timeout_time_ms(1000);
-    absolute_time_t next_led = make_timeout_time_ms(0);
-    bool led_on = false;
     while (true) {
         // Service USB as often as possible to keep the host->device path tight.
         usb_audio_task();
@@ -142,15 +140,8 @@ int main(void) {
         // RP2350 and usually needs hand-tuning.
         usb_audio_update_feedback();
 
-        // BT status LED (driven here because Core 1 timers are unreliable under
-        // cyw43 threadsafe_background): solid when a phone is connected for
-        // audio, otherwise blink while idle/waiting/discoverable.
-        if (absolute_time_diff_us(get_absolute_time(), next_led) <= 0) {
-            bool connected = (bt_audio_state() == 2 /* BT_CONNECTED */);
-            led_on = connected ? true : !led_on;
-            bt_audio_set_led(led_on);
-            next_led = make_timeout_time_ms(connected ? 500 : 250);  // ~2 Hz blink
-        }
+        // Note: the BT status LED is driven on Core 1 (it owns the CYW43 radio);
+        // driving cyw43 from Core 0 deadlocks the async-context lock.
 
         if (absolute_time_diff_us(get_absolute_time(), next_log) <= 0) {
             health_log();

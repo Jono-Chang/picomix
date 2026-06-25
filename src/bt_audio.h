@@ -21,12 +21,8 @@ extern ring_buffer_t g_bt_ring;
 // the BTstack run loop. All radio/BTstack setup happens inside, on this core.
 void bt_audio_core1_main(void);
 
-// Pairing/connection state (Core 0 reads it for the health log + LED).
-//   0 = reconnecting/idle, 1 = pairing (discoverable), 2 = connected.
+// Pairing/connection state for the RTT health log (Core 0 reads it; advisory).
+//   0 = reconnecting, 1 = pairing (discoverable), 2 = connected.
 int bt_audio_state(void);
-
-// Set the onboard CYW43 LED. Threadsafe to call from Core 0 (the periodic LED
-// blink is driven from Core 0's loop, since Core 1 timers are unreliable here).
-void bt_audio_set_led(int on);
 
 #endif  // PICOMIX_BT_AUDIO_H
