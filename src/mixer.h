@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// mixer.h — saturating stereo mixer. COMPLETE.
+// mixer.h — saturating stereo mixer.
 //
 // Real-time sum of two stereo streams into a destination, clamping each channel
 // to the int16 range. This is the heart of picomix: USB and Bluetooth are

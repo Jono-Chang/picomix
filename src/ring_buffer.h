@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// ring_buffer.h — lock-free SPSC ring of stereo frames. COMPLETE.
+// ring_buffer.h — lock-free SPSC ring of stereo frames.
 //
 // Single-producer / single-consumer, one producer core and one consumer core.
 // In picomix, Core 1 (Bluetooth) is the sole producer and Core 0 (audio
