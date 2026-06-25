@@ -44,42 +44,51 @@ extern "C" {
 #define CFG_TUD_VENDOR 0
 
 // ---------------------------------------------------------------------------
-// UAC2 speaker audio class — RECONCILE WITH usb_descriptors.c
+// UAC2 speaker audio class — mirrors TinyUSB 0.18.0 uac2_speaker_fb example.
 // ---------------------------------------------------------------------------
-// These values mirror the TinyUSB uac2_speaker example for stereo/16-bit/48k
-// with a feedback EP. VERIFY against the version-matched example: the
-// CFG_TUD_AUDIO_* names and the descriptor macros are coupled and drift.
+// The CFG_TUD_AUDIO_* names here are coupled to the descriptor macro in
+// src/usb_descriptors.h; keep them in lockstep if you bump TinyUSB.
 //
-// CFG_TUD_AUDIO_FUNC_1_DESC_LEN uses the convenience length macro from
-// audio_device.h. It is only expanded later (inside the class headers, after
-// the macro is defined), so referencing it here is fine — this is exactly how
-// the TinyUSB example does it.
-#define CFG_TUD_AUDIO_FUNC_1_DESC_LEN TUD_AUDIO_SPEAKER_STEREO_FB_DESC_LEN
+// CFG_TUD_AUDIO_FUNC_1_DESC_LEN is the explicit sum of the building-block
+// descriptor lengths (the same sum the example's STEREO_FB_DESC_LEN expands to).
+// We spell it out because the audio driver (audio_device.c) expands this macro
+// and does NOT include our usb_descriptors.h, so it can't see the convenience
+// length macro. These TUD_AUDIO_DESC_*_LEN tokens come from tusb.h and are only
+// expanded later, so referencing them here is fine.
+#define CFG_TUD_AUDIO_FUNC_1_DESC_LEN                                          \
+    (TUD_AUDIO_DESC_IAD_LEN + TUD_AUDIO_DESC_STD_AC_LEN +                      \
+     TUD_AUDIO_DESC_CS_AC_LEN + TUD_AUDIO_DESC_CLK_SRC_LEN +                   \
+     TUD_AUDIO_DESC_INPUT_TERM_LEN + TUD_AUDIO_DESC_OUTPUT_TERM_LEN +          \
+     TUD_AUDIO_DESC_FEATURE_UNIT_TWO_CHANNEL_LEN +                            \
+     TUD_AUDIO_DESC_STD_AS_INT_LEN + TUD_AUDIO_DESC_STD_AS_INT_LEN +           \
+     TUD_AUDIO_DESC_CS_AS_INT_LEN + TUD_AUDIO_DESC_TYPE_I_FORMAT_LEN +         \
+     TUD_AUDIO_DESC_STD_AS_ISO_EP_LEN + TUD_AUDIO_DESC_CS_AS_ISO_EP_LEN +      \
+     TUD_AUDIO_DESC_STD_AS_ISO_FB_EP_LEN)
 
 #define CFG_TUD_AUDIO_FUNC_1_N_AS_INT 1  // one audio streaming interface (OUT)
 
-// RX (host -> device) PCM format: stereo, 16-bit. These feed both the
-// descriptor (Type-I format) and the internal FIFO/decode sizing.
+// RX (host -> device) PCM format: stereo, 16-bit, 48 kHz. Names match the
+// example and the convenience descriptor macro's expectations.
 #define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX 2
-#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX 2  // 16-bit
-#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_RESOLUTION_RX 16
+#define CFG_TUD_AUDIO_FUNC_1_N_BYTES_PER_SAMPLE_RX 2  // 16-bit
+#define CFG_TUD_AUDIO_FUNC_1_RESOLUTION_RX 16
+#define CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE 48000
 
-// We do PCM passthrough — no TinyUSB-side type encoding/decoding.
-#define CFG_TUD_AUDIO_ENABLE_ENCODING 0
-#define CFG_TUD_AUDIO_ENABLE_DECODING 0
-
-// EP buffer sizing for stereo, 16-bit, 48 kHz. One full-speed frame = 1 ms:
-//   48 samples * 2 ch * 2 bytes = 192 bytes; +1 sample slack for async = 196.
-#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX 196
-#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ (CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX * 2)
+// EP OUT enabled; size derived from rate/bytes/channels via the SDK helper.
 #define CFG_TUD_AUDIO_ENABLE_EP_OUT 1
+#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX                                     \
+    TUD_AUDIO_EP_SIZE(CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE,                    \
+                      CFG_TUD_AUDIO_FUNC_1_N_BYTES_PER_SAMPLE_RX,              \
+                      CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX)
+// SW FIFO sized as in the example (we drain ~every ms; HS needs 8x more slack).
+#define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ                                  \
+    ((TUD_OPT_HIGH_SPEED ? 32 : 4) * CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX)
 
-// Asynchronous feedback IN endpoint (host paces sends to the DAC clock). The
-// FORMAT_CORRECTION shim fixes the 16.16 vs 10.14 feedback format quirk that
-// bites on full-speed RP2040/RP2350 hosts.
+// Asynchronous feedback IN endpoint (host paces sends to the DAC clock).
+// FORMAT_CORRECTION matches the example (0); flip to 1 only if your host needs
+// the 10.14-format shim. This is part of the "feedback is finicky" surface.
 #define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP 1
-#define CFG_TUD_AUDIO_ENABLE_FEEDBACK_FORMAT_CORRECTION 1
-#define CFG_TUD_AUDIO_FUNC_1_EP_IN_SZ_MAX 4  // feedback is a 4-byte value
+#define CFG_TUD_AUDIO_ENABLE_FEEDBACK_FORMAT_CORRECTION 0
 
 // Control buffer for class requests (clock freq / mute / volume).
 #define CFG_TUD_AUDIO_FUNC_1_CTRL_BUF_SZ 64

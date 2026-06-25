@@ -44,6 +44,10 @@ add_executable(picomix
 # and the TinyUSB / BTstack config lookups all live in src/.
 target_include_directories(picomix PRIVATE ${CMAKE_CURRENT_LIST_DIR}/src)
 
+# BT-only Pico W build: no Wi-Fi/networking, so disable the cyw43 lwIP glue
+# (otherwise cyw43.h pulls in lwip/netif.h, which we don't configure).
+target_compile_definitions(picomix PRIVATE CYW43_LWIP=0)
+
 # --- Logging: RTT only. No USB serial (would clash with UAC), no UART. --------
 pico_enable_stdio_rtt(picomix 1)
 pico_enable_stdio_usb(picomix 0)

@@ -268,9 +268,11 @@ void bt_audio_core1_main(void) {
     // a TODO; discovery records are registered so transport controls appear.)
     memset(s_sdp_avrcp_controller_service_buffer, 0,
            sizeof(s_sdp_avrcp_controller_service_buffer));
-    avrcp_controller_create_sdp_record(
-        s_sdp_avrcp_controller_service_buffer, sdp_create_service_record_handle(),
-        AVRCP_BROWSING_ENABLED, 1, NULL, NULL);
+    uint16_t controller_features =
+        1 << AVRCP_CONTROLLER_SUPPORTED_FEATURE_CATEGORY_PLAYER_OR_RECORDER;
+    avrcp_controller_create_sdp_record(s_sdp_avrcp_controller_service_buffer,
+                                       sdp_create_service_record_handle(),
+                                       controller_features, NULL, NULL);
     sdp_register_service(s_sdp_avrcp_controller_service_buffer);
 
     // Device ID record (vendor/product), optional but tidy.

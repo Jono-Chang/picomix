@@ -30,6 +30,10 @@
 // context for every block. Returns 0 on success.
 int i2s_dac_init(void);
 
+// Pump: fill any I2S blocks the DAC has drained (runs audio_block_callback).
+// Call frequently from the Core 0 service loop. Non-blocking.
+void i2s_dac_task(void);
+
 // Provided by main.c. Fills `dst` with `n` mixed stereo frames. Called from the
 // I2S DMA completion context — keep it short, allocation-free, non-blocking.
 void audio_block_callback(frame_t *dst, uint32_t n);

@@ -11,7 +11,9 @@
 // ---------------------------------------------------------------------------
 // Port / features
 // ---------------------------------------------------------------------------
+#ifndef ENABLE_CLASSIC
 #define ENABLE_CLASSIC          // Bluetooth Classic (A2DP is Classic, not BLE)
+#endif                          // (pico_btstack_classic also defines this)
 #define ENABLE_LOG_INFO
 #define ENABLE_LOG_ERROR
 #define ENABLE_PRINTF_HEXDUMP
@@ -28,6 +30,10 @@
 // ---------------------------------------------------------------------------
 #define HCI_ACL_PAYLOAD_SIZE 1021
 #define HCI_INCOMING_PRE_BUFFER_SIZE 14
+// Required by the Pico cyw43 HCI transport: room for the CYW43 packet header
+// (4 bytes) and 4-byte ACL chunk alignment.
+#define HCI_OUTGOING_PRE_BUFFER_SIZE 4
+#define HCI_ACL_CHUNK_SIZE_ALIGNMENT 4
 #define MAX_NR_HCI_CONNECTIONS 1
 
 // L2CAP / AVDTP service records and channels.

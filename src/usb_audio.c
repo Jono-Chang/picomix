@@ -106,13 +106,13 @@ void usb_audio_update_feedback(void) {
 // fine ppm trim is the TODO in usb_audio_update_feedback(). For a self-closing
 // loop you can switch method to AUDIO_FEEDBACK_METHOD_FIFO_COUNT (TinyUSB then
 // steers feedback to hold its OUT FIFO half full).
-bool tud_audio_feedback_params_cb(uint8_t func_id, uint8_t alt_itf,
+// NOTE: returns void in TinyUSB 0.18.0 (the prototype has no bool return).
+void tud_audio_feedback_params_cb(uint8_t func_id, uint8_t alt_itf,
                                   audio_feedback_params_t *feedback_param) {
     (void)func_id;
     (void)alt_itf;
     feedback_param->method = AUDIO_FEEDBACK_METHOD_FREQUENCY_FIXED;
     feedback_param->sample_freq = DAC_SAMPLE_RATE_HZ;
-    return true;
 }
 
 // Host audio arrived on the OUT EP. Pull it from the class FIFO into ours,

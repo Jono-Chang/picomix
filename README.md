@@ -83,25 +83,46 @@ src/btstack_config.h     BTstack features + HCI buffers                   [confi
 src/main.c               Core 0 loop, mixer callback, Core 1 launch       [complete]
 ```
 
-> **`pico_sdk_import.cmake` is copied from the SDK, not invented.** Replace the
-> placeholder in this repo with the real one:
-> `cp "$PICO_SDK_PATH/external/pico_sdk_import.cmake" .`
+> **`pico_sdk_import.cmake` is copied from the SDK, not invented.** This repo
+> ships the real one (`cp "$PICO_SDK_PATH/external/pico_sdk_import.cmake" .`).
 
 ## Building
 
-Requires the **C/C++ Pico SDK 2.x+** (RP2350 support) and an `arm-none-eabi`
-toolchain. The official **Raspberry Pi VS Code extension** is the smoothest way
-to get a matched SDK + toolchain + OpenOCD.
+**This builds clean** against the toolchain below — it has been compiled
+end-to-end to a `picomix.uf2` (not yet flashed/verified on hardware):
+
+| Component | Version used |
+|---|---|
+| Pico SDK | 2.2.0 (RP2350) |
+| pico-extras | master (`pico_audio_i2s`) |
+| TinyUSB (vendored in SDK) | 0.18.0 |
+| BTstack + cyw43-driver (vendored) | as shipped with SDK 2.2.0 |
+| Arm GNU Toolchain | 14.2.rel1 (`arm-none-eabi`, darwin-arm64) |
+| CMake / Ninja | via Homebrew |
+
+> ⚠️ Homebrew's `arm-none-eabi-gcc` formula ships **without newlib/specs** and
+> fails with `cannot read spec file 'nosys.specs'`. Use the official **Arm GNU
+> Toolchain** bundle instead (it includes newlib). The Raspberry Pi VS Code
+> extension's bundled toolchain works too.
 
 ```sh
-export PICO_SDK_PATH=/path/to/pico-sdk
-# Optional easy I2S path (pico_audio_i2s):
-export PICO_EXTRAS_PATH=/path/to/pico-extras
+# one-time: SDK + extras + submodules
+git clone https://github.com/raspberrypi/pico-sdk ~/pico/pico-sdk
+git -C ~/pico/pico-sdk submodule update --init     # TinyUSB, BTstack, cyw43, ...
+git clone https://github.com/raspberrypi/pico-extras ~/pico/pico-extras
+# + install the Arm GNU Toolchain, cmake, ninja
 
-mkdir build && cd build
-cmake ..
-make -j
+./build.sh            # configure + build -> build/picomix.uf2
+./build.sh clean      # wipe build dir first (needed after a toolchain change)
 # flash build/picomix.uf2 via the Debug Probe / OpenOCD (BOOTSEL also works)
+```
+
+`build.sh` pins the paths above; override via env vars. Equivalent manual steps:
+
+```sh
+export PICO_SDK_PATH=~/pico/pico-sdk PICO_EXTRAS_PATH=~/pico/pico-extras
+export PICO_TOOLCHAIN_PATH=~/pico/arm-gnu-toolchain-14.2.rel1-darwin-arm64-arm-none-eabi
+cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release . && cmake --build build
 ```
 
 Logging is **RTT only** (USB serial and UART stdio are disabled in CMake so they
@@ -163,8 +184,13 @@ API** — recent BTstack uses the bluedroid *instance* form (used here); older
 trees use `btstack_sbc_decoder_init()` + `_process_data()` (noted inline). AVRCP
 SDP is registered but the transport-control event handler is left as a TODO.
 
-All four stubs are now implemented. Remaining work is hardware verification and
-version reconciliation (the `*`/`†` notes), not new scaffolding.
+All four stubs are now implemented **and the project compiles clean** against
+Pico SDK 2.2.0 (TinyUSB 0.18.0, BTstack + cyw43 as vendored) with pico-extras —
+the `*`/`†` version reconciliation has been done for that toolchain. The
+descriptor convenience macro for this TinyUSB version lives in
+`src/usb_descriptors.h` (copied from the `uac2_speaker_fb` example); the BTstack
+SBC decoder uses the bluedroid-instance API. If you bump the SDK, re-check those.
+Remaining work is **hardware bring-up** (flash + listen), not scaffolding.
 
 ## Bring-up order
 
