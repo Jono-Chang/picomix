@@ -1,0 +1,164 @@
+# picomix
+
+A Raspberry Pi **Pico 2 W (RP2350)** that is a USB sound card **and** a Bluetooth
+speaker **at the same time**, and mixes the two together live.
+
+Plug it into a computer over USB and it enumerates as a stereo USB Audio Class
+2.0 speaker. Pair a phone to it over Classic Bluetooth and it shows up as an
+A2DP sink. Whatever the computer plays and whatever the phone plays are **summed
+in real time** (not source-switched) and sent out the 3.5 mm jack on a Pimoroni
+Pico Audio Pack. Two unrelated sources, one set of speakers, no extra hardware.
+
+That's the trick: most "USB DAC" or "Bluetooth receiver" projects do one or the
+other. picomix runs **both sink stacks concurrently on the two RP2350 cores** and
+mixes their output.
+
+## Hardware
+
+- **Pico 2 W with headers** (RP2350 + CYW43439 radio for Bluetooth Classic).
+  Uses the keyed 3-pin JST-SH debug connector for SWD + RTT.
+- **Pimoroni Pico Audio Pack (PIM544)** — PCM5100A I2S DAC, line-out + headphone.
+  I2S pins: **GP9 = DATA, GP10 = BCLK, GP11 = LRCLK** (clock base 10). The DAC is
+  an I2S *slave*; the Pico generates the clocks.
+- **Raspberry Pi Debug Probe** for flashing over SWD and reading RTT logs.
+
+## Architecture — dual core
+
+```
+Core 0 (output clock domain; DAC = master clock):
+    USB host ──UAC2 speaker──► [USB in] ──stream A──►┐
+                                                     ├─► [mixer] ─► [I2S DAC] ─► jack
+    g_bt_ring ─────────────────────resampled B──────►┘
+Core 1 (Bluetooth + resampling):
+    phone ──A2DP──► [BTstack sink] ─► [SBC decode] ─► [resampler] ─► g_bt_ring
+```
+
+Core 0 owns the output/clock domain. Core 1 owns the radio. The only thing that
+crosses cores is `g_bt_ring` (a lock-free SPSC ring of stereo frames).
+
+## Clocking model (the crux)
+
+Three clocks have to coexist: the DAC, the USB host, and the phone's Bluetooth
+clock. picomix makes the **DAC the master timebase** and reconciles the other two
+to it:
+
+- **DAC** — the RP2350 generates BCLK/LRCLK. This is the truth; everything else
+  bends to it.
+- **USB** — reconciled via the **UAC asynchronous feedback endpoint**. The device
+  publishes a feedback value telling the host the DAC's true rate, so the host
+  paces its isochronous sends. Sample rates match (48 kHz ↔ 48 kHz), so this loop
+  only trims ppm drift. *(TinyUSB feedback is finicky on RP2040/RP2350 — it lives
+  in one clearly-marked function, `usb_audio_update_feedback`, for hand-tuning.)*
+- **Bluetooth** — arrives at 44.1 kHz and is **resampled to 48 kHz on Core 1**.
+  There is **no explicit cross-core clock message**. Instead, the **fill level of
+  `g_bt_ring` IS the feedback signal**: if Core 0 drains faster than Core 1 fills,
+  the ring empties → the resampler speeds up; if it fills, the resampler slows
+  down. See `resampler_track_fill()`.
+
+Sample rates: **DAC = 48000 (master)**, **USB host = 48000**, **BT/SBC = 44100**.
+
+### Latency priority
+
+The **USB path is kept tight**; **Bluetooth is allowed to lag**. That's
+deliberate and fine: A2DP end-to-end latency (~100–250 ms) is dominated by the
+*phone's* transmit buffering and can't be reduced from the sink side. Since we
+mix *unrelated* sources rather than sample-synced ones, the BT lag doesn't matter
+— we just keep its ring near half-full and let it drift.
+
+## Repository layout
+
+```
+CMakeLists.txt          build (PICO_BOARD=pico2_w, SDK 2.x+, RTT logging)
+pico_sdk_import.cmake    copied verbatim from the SDK (see note below)
+src/audio_config.h       rates, sizes, pins, frame_t, sample_t            [complete]
+src/ring_buffer.h        lock-free SPSC stereo ring                       [complete]
+src/mixer.h              saturating two-stream stereo mix                 [complete]
+src/resampler.{h,c}      linear-interp async SRC + fill control loop      [complete]
+src/i2s_dac.{h,c}        PIO+DMA I2S master output                        [STUB]
+src/usb_audio.{h,c}      UAC2 speaker + async feedback                    [STUB]
+src/usb_descriptors.c    UAC2 descriptors                                 [STUB]
+src/tusb_config.h        TinyUSB device-mode UAC2 config                  [config]
+src/bt_audio.{h,c}       A2DP sink + SBC decode on Core 1                 [STUB]
+src/btstack_config.h     BTstack features + HCI buffers                   [config]
+src/main.c               Core 0 loop, mixer callback, Core 1 launch       [complete]
+```
+
+> **`pico_sdk_import.cmake` is copied from the SDK, not invented.** Replace the
+> placeholder in this repo with the real one:
+> `cp "$PICO_SDK_PATH/external/pico_sdk_import.cmake" .`
+
+## Building
+
+Requires the **C/C++ Pico SDK 2.x+** (RP2350 support) and an `arm-none-eabi`
+toolchain. The official **Raspberry Pi VS Code extension** is the smoothest way
+to get a matched SDK + toolchain + OpenOCD.
+
+```sh
+export PICO_SDK_PATH=/path/to/pico-sdk
+# Optional easy I2S path (pico_audio_i2s):
+export PICO_EXTRAS_PATH=/path/to/pico-extras
+
+mkdir build && cd build
+cmake ..
+make -j
+# flash build/picomix.uf2 via the Debug Probe / OpenOCD (BOOTSEL also works)
+```
+
+Logging is **RTT only** (USB serial and UART stdio are disabled in CMake so they
+can't clash with the UAC interface). Read it with the Debug Probe:
+
+```sh
+# Use raspberrypi/openocd for RP2350 — distro OpenOCD may be too old.
+openocd -f interface/cmsis-dap.cfg -f target/rp2350.cfg \
+        -c "rtt setup 0x20000000 0x40000 \"SEGGER RTT\"" \
+        -c "init" -c "rtt start" -c "rtt server start 9090 0"
+# then: nc localhost 9090
+```
+
+Once running you'll see a 1 Hz health line:
+
+```
+usb_fifo=<frames> bt_ring=<frames> (target=512)
+```
+
+`bt_ring` should hover near `target` (512); `usb_fifo` should hold roughly
+steady. Watching these confirms each clock-recovery loop is stable.
+
+## What's done vs. what's stubbed
+
+**Complete & correct:** `audio_config.h`, `ring_buffer.h`, `mixer.h`,
+`resampler.{h,c}`, `main.c` (mixer callback + dual-core launch + health log),
+the CMake/TinyUSB/BTstack config scaffolding.
+
+**Stubbed (correct shape + TODOs, intentionally not faked):**
+
+- **`i2s_dac.c`** — wire to `pico_audio_i2s` (pico-extras) on pins 9/10/11, or
+  hand-write a PIO I2S program + ping-pong DMA. Must call
+  `audio_block_callback(dst, FRAMES_PER_BLOCK)` forever, paced by the I2S clock.
+- **`usb_audio.c` / `usb_descriptors.c`** — **copy the descriptor set from the
+  TinyUSB `uac2_speaker` example that matches your installed TinyUSB version**,
+  and **verify every audio callback signature** (they drift between versions).
+  Single audio function — no CDC/HID (that composite is the flaky combo, which is
+  why logs go over RTT). `CFG_TUSB_MCU = OPT_MCU_RP2040` is correct for RP2350.
+- **`bt_audio.c`** — model on BTstack's `a2dp_sink_demo`: `cyw43_arch_init`,
+  `l2cap_init`, A2DP sink + SBC decoder (+ optional AVRCP),
+  `btstack_run_loop_execute()`. On each decoded PCM chunk, call
+  `resampler_track_fill(ring_count)`, then resample and `ring_write` into
+  `g_bt_ring`. **Keep all cyw43/BTstack calls on Core 1.**
+
+## Bring-up order
+
+1. **Silence end to end.** Implement `i2s_dac.c` so the DAC clocks with both
+   inputs idle. You should hear silence (not noise) out the jack.
+2. **USB only.** Bring up `usb_audio.c` + descriptors; play from the computer.
+3. **Bluetooth only.** Bring up `bt_audio.c`; play from the phone. Watch
+   `bt_ring` settle near `target`.
+4. **Mix both.** Play from both at once; confirm `usb_fifo`/`bt_ring` stay stable
+   in the RTT log before trusting the mix.
+
+## Notes
+
+- Prefer the official Raspberry Pi VS Code extension / `raspberrypi/openocd` for
+  RP2350; distro OpenOCD may be too old.
+- The interpolation kernel in `resampler.c` is linear for now and can be upgraded
+  to a polyphase FIR **without touching the control loop**.
