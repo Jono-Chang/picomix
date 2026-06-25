@@ -13,6 +13,7 @@
 
 #include <stdio.h>
 
+#include "pico/flash.h"  // flash_safe_execute_core_init
 #include "pico/multicore.h"
 #include "pico/stdlib.h"
 
@@ -94,6 +95,15 @@ int main(void) {
     // RTT stdio (UART and USB stdio are disabled in CMakeLists.txt).
     stdio_init_all();
     printf("picomix booting...\n");
+
+    // Register Core 0 as a flash lockout victim so Core 1 can safely write the
+    // Bluetooth link-key store (flash_safe_execute parks this core during the
+    // erase/program). Must be called before Core 1 ever writes flash; it only
+    // does so at pairing time. Without this, the bonding write would fail/assert.
+    if (!flash_safe_execute_core_init()) {
+        printf("WARN: flash_safe_execute_core_init failed — BT bonding may not "
+               "persist\n");
+    }
 
     // Bring up Core 1 (Bluetooth) first so the radio is initialising while we
     // set up USB + I2S. g_bt_ring is initialised in bt_audio.c before launch

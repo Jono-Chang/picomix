@@ -71,6 +71,8 @@ pico_enable_stdio_uart(picomix 0)
 target_link_libraries(picomix
     pico_stdlib
     pico_multicore
+    # Multicore-safe flash writes (BT link-key persistence parks Core 0)
+    pico_flash
     # USB device (UAC2 speaker)
     tinyusb_device
     # I2S via PIO + DMA

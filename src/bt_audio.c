@@ -27,6 +27,10 @@
 #include "pico/stdlib.h"  // tight_loop_contents
 
 #include "btstack.h"
+#include "btstack_tlv.h"
+#include "classic/btstack_link_key_db_tlv.h"
+#include "btstack_tlv_flash_bank.h"
+#include "pico/btstack_flash_bank.h"  // pico_flash_bank_instance
 
 #include "audio_config.h"
 #include "resampler.h"
@@ -38,6 +42,18 @@ ring_buffer_t g_bt_ring;
 // Resampler state lives on Core 1 only.
 static resampler_t s_rs;
 static uint32_t s_rs_in_rate = BT_SAMPLE_RATE_HZ;  // current input rate
+
+// Persistent bonding store (link keys) — survives power cycles so a paired
+// phone auto-reconnects without re-pairing. Backed by a reserved flash bank at
+// the top of flash; writes happen only at pairing time (see flash note in main).
+static btstack_tlv_flash_bank_t s_tlv_context;
+
+// Onboard LED (CYW43 GPIO) status: blink = waiting/discoverable, solid = a phone
+// is connected for audio. Driven from a BTstack run-loop timer on Core 1.
+#define LED_BLINK_MS 250
+static btstack_timer_source_t s_led_timer;
+static volatile int s_bt_connected;  // set by the A2DP/HCI handlers
+static int s_led_blink_phase;
 
 // Scratch for resampler output before it goes into the ring. Sized for a
 // generous SBC frame's worth of upsampled output.
@@ -180,6 +196,10 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel,
             gap_pin_code_response(addr, "0000");
             break;
         }
+        case HCI_EVENT_DISCONNECTION_COMPLETE:
+            // Phone dropped/abruptly disconnected — LED back to blink.
+            s_bt_connected = 0;
+            break;
         default:
             break;
     }
@@ -203,6 +223,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel,
         }
         case A2DP_SUBEVENT_STREAM_ESTABLISHED:
             s_a2dp_cid = a2dp_subevent_stream_established_get_a2dp_cid(packet);
+            s_bt_connected = 1;  // LED solid
             printf("bt: stream established (cid 0x%04x)\n", s_a2dp_cid);
             break;
         case A2DP_SUBEVENT_STREAM_STARTED:
@@ -212,6 +233,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel,
             printf("bt: stream suspended\n");
             break;
         case A2DP_SUBEVENT_STREAM_RELEASED:
+            s_bt_connected = 0;  // LED back to blink
             printf("bt: stream released\n");
             // Drop buffered audio so the next stream starts clean.
             ring_init(&g_bt_ring);
@@ -219,6 +241,25 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel,
         default:
             break;
     }
+}
+
+// LED status, driven from the BTstack run loop (re-arms itself). Solid when a
+// phone is connected for audio; ~2 Hz blink while waiting/discoverable.
+static void led_timer_handler(btstack_timer_source_t *ts) {
+    int on = s_bt_connected ? 1 : (s_led_blink_phase ^= 1);
+    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
+    btstack_run_loop_set_timer(ts, LED_BLINK_MS);
+    btstack_run_loop_add_timer(ts);
+}
+
+// Wire up the flash-backed link-key store so bonds survive power cycles. Call
+// after cyw43_arch_init() (HCI exists) and before hci_power_control(ON).
+static void bt_setup_persistent_bonding(void) {
+    const hal_flash_bank_t *flash = pico_flash_bank_instance();
+    const btstack_tlv_t *tlv =
+        btstack_tlv_flash_bank_init_instance(&s_tlv_context, flash, NULL);
+    btstack_tlv_set_instance(tlv, &s_tlv_context);
+    hci_set_link_key_db(btstack_link_key_db_tlv_get_instance(tlv, &s_tlv_context));
 }
 
 void bt_audio_core1_main(void) {
@@ -234,6 +275,10 @@ void bt_audio_core1_main(void) {
         printf("bt: cyw43_arch_init failed\n");
         return;
     }
+
+    // Persist link keys to flash so a paired phone reconnects after a power
+    // cycle without re-pairing. (HCI is up after cyw43_arch_init.)
+    bt_setup_persistent_bonding();
 
     l2cap_init();
     sdp_init();
@@ -290,6 +335,11 @@ void bt_audio_core1_main(void) {
     gap_set_local_name(BD_NAME);
     gap_set_class_of_device(0x200414);  // Audio major, Loudspeaker minor
     gap_discoverable_control(1);
+
+    // Start the LED status blinker (re-arms itself in the run loop).
+    btstack_run_loop_set_timer_handler(&s_led_timer, led_timer_handler);
+    btstack_run_loop_set_timer(&s_led_timer, LED_BLINK_MS);
+    btstack_run_loop_add_timer(&s_led_timer);
 
     printf("bt_audio (core1): A2DP sink up — discoverable as \"picomix\"\n");
 
