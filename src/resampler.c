@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // resampler.c — linear-interpolation async SRC + fill-tracking control loop.
 //
 // See resampler.h for the contract. The interpolation kernel (lerp16) is the

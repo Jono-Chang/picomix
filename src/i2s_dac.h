@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // i2s_dac.h — I2S master output to the Pimoroni Pico Audio Pack (PCM5100A).
 //
 // The DAC is an I2S *slave*; the RP2350 generates BCLK/LRCLK and is the master

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // i2s_dac.c — I2S master output to the Pimoroni Pico Audio Pack (PCM5100A).
 //
 // Implemented against `pico_audio_i2s` (pico-extras) — the proven "easy path".

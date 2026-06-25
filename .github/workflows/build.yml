@@ -1,0 +1,61 @@
+name: build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+# Versions are pinned to what picomix is verified against (see README).
+env:
+  PICO_SDK_REF: "2.2.0"
+  PICO_EXTRAS_REF: "master"   # pico-extras has no 2.2.0 tag; master tracks the SDK
+  ARM_GCC_RELEASE: "14.2.Rel1"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout picomix
+        uses: actions/checkout@v4
+
+      - name: Install build tools (CMake, Ninja, picotool deps)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config libusb-1.0-0-dev
+
+      - name: Install Arm GNU Toolchain
+        uses: carlosperate/arm-none-eabi-gcc-action@v1
+        with:
+          release: ${{ env.ARM_GCC_RELEASE }}
+
+      - name: Checkout Pico SDK (+ submodules)
+        uses: actions/checkout@v4
+        with:
+          repository: raspberrypi/pico-sdk
+          ref: ${{ env.PICO_SDK_REF }}
+          path: pico-sdk
+          submodules: true   # TinyUSB, BTstack, cyw43-driver, lwIP, mbedtls
+
+      - name: Checkout pico-extras
+        uses: actions/checkout@v4
+        with:
+          repository: raspberrypi/pico-extras
+          ref: ${{ env.PICO_EXTRAS_REF }}
+          path: pico-extras
+
+      - name: Configure
+        env:
+          PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
+          PICO_EXTRAS_PATH: ${{ github.workspace }}/pico-extras
+        run: cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release .
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: picomix-uf2
+          path: build/picomix.uf2
+          if-no-files-found: error

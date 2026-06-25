@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // usb_audio.h — USB Audio Class 2.0 speaker (host -> device sink).
 //
 // The board enumerates as a UAC2 speaker. Audio from the host is buffered into

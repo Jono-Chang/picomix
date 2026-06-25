@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // tusb_config.h — TinyUSB device-mode UAC2 speaker config for picomix.
 //
 // Device mode only. Single audio function (UAC2 speaker) — NO CDC, NO HID.

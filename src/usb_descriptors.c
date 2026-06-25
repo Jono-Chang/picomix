@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // usb_descriptors.c — UAC2 speaker descriptors for picomix.
 //
 // ====================================================================

@@ -1,0 +1,61 @@
+name: release
+
+# Build the firmware on a version tag and attach the .uf2 to a GitHub Release.
+on:
+  push:
+    tags: [ "v*" ]
+  workflow_dispatch:
+
+permissions:
+  contents: write   # needed to create the release / upload assets
+
+env:
+  PICO_SDK_REF: "2.2.0"
+  PICO_EXTRAS_REF: "master"
+  ARM_GCC_RELEASE: "14.2.Rel1"
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout picomix
+        uses: actions/checkout@v4
+
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config libusb-1.0-0-dev
+
+      - name: Install Arm GNU Toolchain
+        uses: carlosperate/arm-none-eabi-gcc-action@v1
+        with:
+          release: ${{ env.ARM_GCC_RELEASE }}
+
+      - name: Checkout Pico SDK (+ submodules)
+        uses: actions/checkout@v4
+        with:
+          repository: raspberrypi/pico-sdk
+          ref: ${{ env.PICO_SDK_REF }}
+          path: pico-sdk
+          submodules: true
+
+      - name: Checkout pico-extras
+        uses: actions/checkout@v4
+        with:
+          repository: raspberrypi/pico-extras
+          ref: ${{ env.PICO_EXTRAS_REF }}
+          path: pico-extras
+
+      - name: Build
+        env:
+          PICO_SDK_PATH: ${{ github.workspace }}/pico-sdk
+          PICO_EXTRAS_PATH: ${{ github.workspace }}/pico-extras
+        run: |
+          cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release .
+          cmake --build build
+
+      - name: Create release and attach .uf2
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/picomix.uf2
+          generate_release_notes: true

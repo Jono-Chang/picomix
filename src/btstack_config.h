@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // btstack_config.h — BTstack feature/buffer config for picomix (A2DP sink).
 //
 // Model on the pico-examples BTstack demos (pico-examples/pico_w/bt/config/).

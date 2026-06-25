@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // bt_audio.c — Classic Bluetooth A2DP sink on Core 1.
 //
 // MODELED ON the pico-examples / BTstack `a2dp_sink_demo`. Flow:

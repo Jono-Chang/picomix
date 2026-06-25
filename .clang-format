@@ -1,0 +1,14 @@
+# picomix C style — LLVM base, tuned to match the existing source.
+# Format touched files only: clang-format -i <file>
+BasedOnStyle: LLVM
+Language: Cpp
+IndentWidth: 4
+TabWidth: 4
+UseTab: Never
+ColumnLimit: 90
+PointerAlignment: Right
+AlignAfterOpenBracket: Align
+AllowShortFunctionsOnASingleLine: Inline
+AllowShortIfStatementsOnASingleLine: WithoutElse
+KeepEmptyLinesAtTheStartOfBlocks: false
+SpaceAfterCStyleCast: false

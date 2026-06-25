@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // resampler.h — async sample-rate converter with fill-tracking control loop.
 //
 // Converts the Bluetooth/SBC stream (44100 Hz) up to the DAC rate (48000 Hz)

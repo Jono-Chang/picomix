@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // audio_config.h — global audio constants, types, and pin map for picomix.
 //
 // Single source of truth for sample rates, block sizes, ring capacity, and the

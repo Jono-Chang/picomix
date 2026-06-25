@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // usb_descriptors.h — UAC2 speaker convenience descriptor macro for picomix.
 //
 // COPIED VERBATIM from the TinyUSB example that matches the installed version

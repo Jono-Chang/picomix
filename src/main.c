@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // main.c — picomix Core 0: USB sink + live mixer + I2S output, plus Core 1 launch.
 //
 // Core 0 owns the output clock domain (the DAC is the master timebase):

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // bt_audio.h — Classic Bluetooth A2DP sink (runs on Core 1).
 //
 // Core 1 owns the radio: it brings up cyw43_arch (BTstack-enabled), initialises

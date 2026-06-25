@@ -6,7 +6,21 @@
 *.hex
 *.dis
 *.map
+*.elf.map
+
+# CMake
+/cmake-build-*/
+CMakeUserPresets.json
 
 # Editor / OS
 .DS_Store
-.vscode/
+Thumbs.db
+*.swp
+.idea/
+*.code-workspace
+
+# VS Code: ignore machine-specific state, but allow shareable config if added
+.vscode/*
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json

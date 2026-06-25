@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // usb_audio.c — UAC2 speaker + async feedback.
 //
 // MODELED ON the TinyUSB example examples/device/uac2_speaker. The FIFO, the

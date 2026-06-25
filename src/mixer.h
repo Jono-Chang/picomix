@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // mixer.h — saturating stereo mixer. COMPLETE.
 //
 // Real-time sum of two stereo streams into a destination, clamping each channel

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 // ring_buffer.h — lock-free SPSC ring of stereo frames. COMPLETE.
 //
 // Single-producer / single-consumer, one producer core and one consumer core.
