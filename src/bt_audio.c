@@ -48,12 +48,32 @@ static uint32_t s_rs_in_rate = BT_SAMPLE_RATE_HZ;  // current input rate
 // the top of flash; writes happen only at pairing time (see flash note in main).
 static btstack_tlv_flash_bank_t s_tlv_context;
 
-// Onboard LED (CYW43 GPIO) status: blink = waiting/discoverable, solid = a phone
-// is connected for audio. Driven from a BTstack run-loop timer on Core 1.
-#define LED_BLINK_MS 250
-static btstack_timer_source_t s_led_timer;
-static volatile int s_bt_connected;  // set by the A2DP/HCI handlers
-static int s_led_blink_phase;
+// ---------------------------------------------------------------------------
+// Pairing/connection state machine (Core 1).
+// ---------------------------------------------------------------------------
+// Event-driven (NO Core 1 timers): with cyw43 threadsafe_background on Core 1,
+// BTstack run-loop timers aren't serviced on schedule and a sleep_ms() service
+// loop deadlocks against the alarm pool. So all transitions are driven by
+// BTstack events (which run reliably in the worker). Time-based work (the LED
+// blink) is driven from Core 0's loop via bt_audio_set_led().
+//
+// States: not-connected (RECONNECTING/PAIRING) is discoverable + connectable so
+// the bonded phone reconnects and a new phone can pair; CONNECTED hides.
+typedef enum { BT_RECONNECTING, BT_PAIRING, BT_CONNECTED } bt_state_t;
+static volatile bt_state_t s_state = BT_RECONNECTING;
+
+int bt_audio_state(void) { return (int)s_state; }
+
+// Drive the onboard LED (CYW43 GPIO). Safe to call from Core 0:
+// cyw43_arch_gpio_put is threadsafe under threadsafe_background.
+void bt_audio_set_led(int on) { cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on); }
+
+// State transitions (the packet handler, defined earlier, uses these). They run
+// in BTstack callback context (worker), which already holds the async lock.
+static void bt_enter_reconnecting(void);
+static void bt_enter_pairing(void);
+static void bt_enter_connected(void);
+static void bt_on_disconnect(void);
 
 // Scratch for resampler output before it goes into the ring. Sized for a
 // generous SBC frame's worth of upsampled output.
@@ -190,6 +210,14 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel,
     if (packet_type != HCI_EVENT_PACKET) return;
 
     switch (hci_event_packet_get_type(packet)) {
+        case BTSTACK_EVENT_STATE:
+            // Controller ready: best-effort reconnect to a bonded phone. This is
+            // event-driven (runs in the BTstack worker, which is reliable),
+            // unlike run-loop timers on Core 1.
+            if (btstack_event_state_get_state(packet) == HCI_STATE_WORKING) {
+                bt_enter_reconnecting();  // -> pairing (discoverable) if no bond
+            }
+            break;
         case HCI_EVENT_PIN_CODE_REQUEST: {
             bd_addr_t addr;
             hci_event_pin_code_request_get_bd_addr(packet, addr);
@@ -197,8 +225,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel,
             break;
         }
         case HCI_EVENT_DISCONNECTION_COMPLETE:
-            // Phone dropped/abruptly disconnected — LED back to blink.
-            s_bt_connected = 0;
+            bt_on_disconnect();  // back to discoverable/idle
             break;
         default:
             break;
@@ -223,7 +250,7 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel,
         }
         case A2DP_SUBEVENT_STREAM_ESTABLISHED:
             s_a2dp_cid = a2dp_subevent_stream_established_get_a2dp_cid(packet);
-            s_bt_connected = 1;  // LED solid
+            bt_enter_connected();  // LED solid, stop discoverable + reconnect timer
             printf("bt: stream established (cid 0x%04x)\n", s_a2dp_cid);
             break;
         case A2DP_SUBEVENT_STREAM_STARTED:
@@ -233,23 +260,71 @@ static void a2dp_sink_packet_handler(uint8_t packet_type, uint16_t channel,
             printf("bt: stream suspended\n");
             break;
         case A2DP_SUBEVENT_STREAM_RELEASED:
-            s_bt_connected = 0;  // LED back to blink
             printf("bt: stream released\n");
-            // Drop buffered audio so the next stream starts clean.
-            ring_init(&g_bt_ring);
+            ring_init(&g_bt_ring);  // drop buffered audio; next stream starts clean
+            bt_on_disconnect();
             break;
         default:
             break;
     }
 }
 
-// LED status, driven from the BTstack run loop (re-arms itself). Solid when a
-// phone is connected for audio; ~2 Hz blink while waiting/discoverable.
-static void led_timer_handler(btstack_timer_source_t *ts) {
-    int on = s_bt_connected ? 1 : (s_led_blink_phase ^= 1);
-    cyw43_arch_gpio_put(CYW43_WL_GPIO_LED_PIN, on);
-    btstack_run_loop_set_timer(ts, LED_BLINK_MS);
-    btstack_run_loop_add_timer(ts);
+// --- pairing/connection state machine ---------------------------------------
+// All transitions must run with the async-context lock held (service loop's
+// locked region, or a BTstack callback context which already holds it).
+
+// Find a bonded device to reconnect to. Returns true and fills `out` with the
+// first stored link-key address (the common single-phone case). Multi-device
+// "most recently connected" tracking is a future enhancement.
+static bool bt_get_bonded_device(bd_addr_t out) {
+    btstack_link_key_iterator_t it;
+    if (!gap_link_key_iterator_init(&it)) return false;
+    bd_addr_t addr;
+    link_key_t key;
+    link_key_type_t type;
+    bool found = false;
+    if (gap_link_key_iterator_get_next(&it, addr, key, &type)) {
+        memcpy(out, addr, sizeof(bd_addr_t));
+        found = true;
+    }
+    gap_link_key_iterator_done(&it);
+    return found;
+}
+
+// Idle = not connected: discoverable (so a new phone can pair) AND connectable
+// (so the bonded phone reconnects on its own). The LED blinks in this state.
+static void bt_enter_pairing(void) {
+    s_state = BT_PAIRING;
+    gap_discoverable_control(1);
+    printf("bt: idle — discoverable as \"picomix\"\n");
+}
+
+// Best-effort active reconnect to the bonded phone; stay discoverable either way
+// so passive reconnect / new pairing also work. No timer/window — the radio's
+// connectable mode handles passive reconnect, and we stay open for pairing.
+static void bt_enter_reconnecting(void) {
+    bd_addr_t addr;
+    if (!bt_get_bonded_device(addr)) {
+        bt_enter_pairing();  // nothing bonded yet → first-run pairing
+        return;
+    }
+    s_state = BT_RECONNECTING;
+    gap_discoverable_control(1);
+    printf("bt: reconnecting to %s ...\n", bd_addr_to_str(addr));
+    // Some phones ignore sink-initiated paging and reconnect on their own; we
+    // stay connectable+discoverable either way.
+    uint16_t cid;
+    a2dp_sink_establish_stream(addr, &cid);
+}
+
+static void bt_enter_connected(void) {
+    s_state = BT_CONNECTED;
+    gap_discoverable_control(0);  // hide while a phone is connected
+}
+
+// A connection dropped: go back to idle (discoverable, trying to reconnect).
+static void bt_on_disconnect(void) {
+    bt_enter_reconnecting();
 }
 
 // Wire up the flash-backed link-key store so bonds survive power cycles. Call
@@ -331,18 +406,18 @@ void bt_audio_core1_main(void) {
     s_hci_event_callback_registration.callback = &a2dp_sink_packet_handler;
     hci_add_event_handler(&s_hci_event_callback_registration);
 
-    // Discoverable loudspeaker.
+    // Loudspeaker. Connectable (bonded phone reconnects) + discoverable (a new
+    // phone can pair) from boot; we hide (discoverable off) only while connected.
+    // The BTSTACK_EVENT_STATE/A2DP handlers manage state from here on.
     gap_set_local_name(BD_NAME);
     gap_set_class_of_device(0x200414);  // Audio major, Loudspeaker minor
+    gap_connectable_control(1);
     gap_discoverable_control(1);
 
-    // Start the LED status blinker (re-arms itself in the run loop).
-    btstack_run_loop_set_timer_handler(&s_led_timer, led_timer_handler);
-    btstack_run_loop_set_timer(&s_led_timer, LED_BLINK_MS);
-    btstack_run_loop_add_timer(&s_led_timer);
-
-    printf("bt_audio (core1): A2DP sink up — discoverable as \"picomix\"\n");
+    printf("bt_audio (core1): A2DP sink up\n");
 
     hci_power_control(HCI_POWER_ON);
+    // BTstack runs in the background (threadsafe_background); this drives the
+    // radio. State changes are event-driven; the LED is driven from Core 0.
     btstack_run_loop_execute();  // never returns
 }

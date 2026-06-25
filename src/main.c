@@ -84,11 +84,13 @@ void audio_block_callback(frame_t *dst, uint32_t n) {
 static void health_log(void) {
     uint32_t usb_fifo = usb_audio_fifo_level();
     uint32_t bt_ring = ring_count(&g_bt_ring);
-    printf("usb[conn=%d mnt=%d alt=%d] usb_fifo=%lu bt_ring=%lu prime=%d "
+    static const char *bt_state_str[] = {"recon", "pair", "conn"};
+    int bt_state = bt_audio_state();
+    printf("usb[conn=%d mnt=%d alt=%d] usb_fifo=%lu bt[%s ring=%lu prime=%d] "
            "(target=%u)\n",
            usb_audio_connected(), usb_audio_mounted(), usb_audio_streaming(),
-           (unsigned long)usb_fifo, (unsigned long)bt_ring, (int)g_bt_priming,
-           RING_TARGET_FILL);
+           (unsigned long)usb_fifo, bt_state_str[bt_state], (unsigned long)bt_ring,
+           (int)g_bt_priming, RING_TARGET_FILL);
 }
 
 int main(void) {
@@ -125,6 +127,8 @@ int main(void) {
            USB_SAMPLE_RATE_HZ, BT_SAMPLE_RATE_HZ);
 
     absolute_time_t next_log = make_timeout_time_ms(1000);
+    absolute_time_t next_led = make_timeout_time_ms(0);
+    bool led_on = false;
     while (true) {
         // Service USB as often as possible to keep the host->device path tight.
         usb_audio_task();
@@ -137,6 +141,16 @@ int main(void) {
         // (see usb_audio_update_feedback) — TinyUSB feedback is finicky on
         // RP2350 and usually needs hand-tuning.
         usb_audio_update_feedback();
+
+        // BT status LED (driven here because Core 1 timers are unreliable under
+        // cyw43 threadsafe_background): solid when a phone is connected for
+        // audio, otherwise blink while idle/waiting/discoverable.
+        if (absolute_time_diff_us(get_absolute_time(), next_led) <= 0) {
+            bool connected = (bt_audio_state() == 2 /* BT_CONNECTED */);
+            led_on = connected ? true : !led_on;
+            bt_audio_set_led(led_on);
+            next_led = make_timeout_time_ms(connected ? 500 : 250);  // ~2 Hz blink
+        }
 
         if (absolute_time_diff_us(get_absolute_time(), next_log) <= 0) {
             health_log();
