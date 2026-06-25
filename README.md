@@ -126,15 +126,29 @@ cmake -G Ninja -B build -DCMAKE_BUILD_TYPE=Release . && cmake --build build
 ```
 
 Logging is **RTT only** (USB serial and UART stdio are disabled in CMake so they
-can't clash with the UAC interface). Read it with the Debug Probe:
+can't clash with the UAC interface). Helper scripts in `scripts/` wrap OpenOCD
+(auto-detected from the Pi extension's `~/.pico-sdk/openocd/`, which is recent
+enough for RP2350 — distro/Homebrew OpenOCD usually isn't):
 
 ```sh
-# Use raspberrypi/openocd for RP2350 — distro OpenOCD may be too old.
-openocd -f interface/cmsis-dap.cfg -f target/rp2350.cfg \
-        -c "rtt setup 0x20000000 0x40000 \"SEGGER RTT\"" \
-        -c "init" -c "rtt start" -c "rtt server start 9090 0"
-# then: nc localhost 9090
+scripts/flash.sh             # program + verify + reset, then exit
+scripts/rtt.sh flash         # flash, then live-stream the RTT log from boot
+scripts/rtt.sh               # attach to already-running firmware and stream RTT
 ```
+
+`rtt.sh` runs an OpenOCD RTT server on port 9090 and pipes it to your terminal
+(Ctrl-C stops both). Two gotchas it handles for you, learned on real hardware:
+
+- **`nc -d` is required.** macOS `nc` closes the connection the moment stdin
+  hits EOF, so a plain `nc localhost 9090` in a pipe/script streams nothing.
+- **Stream from boot** (`rtt.sh flash`). The firmware's RTT up-buffer is
+  SKIP-mode: attach late and it may already be full with no reader, so new lines
+  get dropped until something drains it.
+
+If live streaming stays empty, your **Debug Probe firmware may be old** (OpenOCD
+warns `Old Raspberry Pi Debugprobe firmware detected`); update it from
+<https://github.com/raspberrypi/debugprobe/releases>. (It worked here on 1.0.1,
+but newer firmware is faster.)
 
 Once running you'll see a 1 Hz health line:
 
@@ -190,13 +204,18 @@ the `*`/`†` version reconciliation has been done for that toolchain. The
 descriptor convenience macro for this TinyUSB version lives in
 `src/usb_descriptors.h` (copied from the `uac2_speaker_fb` example); the BTstack
 SBC decoder uses the bluedroid-instance API. If you bump the SDK, re-check those.
-Remaining work is **hardware bring-up** (flash + listen), not scaffolding.
+**Bring-up step 1 is verified on real hardware** (Pico 2 W + Debug Probe): the
+firmware flashes, boots, brings up the I2S master at 48 kHz, and streams the RTT
+health log — core 1 also reports the A2DP sink up and discoverable. Remaining
+work is the audio bring-up steps 2–4 (USB stream, BT stream, mix) with the
+Audio Pack + sources connected.
 
 ## Bring-up order
 
-1. **Silence end to end.** Set `PICO_EXTRAS_PATH`, build, and flash. With both
-   inputs idle the DAC clocks via `i2s_dac.c` and you should hear silence (not
-   noise) out the jack. Watch RTT for `i2s_dac_init: I2S master up`.
+1. **Silence end to end.** ✅ *Verified on hardware.* `scripts/rtt.sh flash`,
+   then watch for `i2s_dac_init: I2S master up @ 48000 Hz` and the 1 Hz health
+   line. With both inputs idle the DAC clocks and the jack should be silent (not
+   noise).
 2. **USB only.** Bring up `usb_audio.c` + descriptors; play from the computer.
 3. **Bluetooth only.** Bring up `bt_audio.c`; play from the phone. Watch
    `bt_ring` settle near `target`.
