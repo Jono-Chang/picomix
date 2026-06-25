@@ -26,6 +26,11 @@
 // ---------------------------------------------------------------------------
 // Audio output callback (I2S DMA context)
 // ---------------------------------------------------------------------------
+// BT jitter-buffer state: true = holding output silent while the ring fills to
+// RING_TARGET_FILL. File-scope so the health log can report it. Written only by
+// audio_block_callback (single I2S context); read for logging is advisory.
+static volatile bool g_bt_priming = true;
+
 // Pull USB stream A and the BT ring, pad short reads with silence, and mix.
 // Allocation-free and non-blocking: scratch buffers are static (this callback is
 // only ever entered from the single I2S DMA/IRQ context, never re-entrantly).
@@ -43,9 +48,23 @@ void audio_block_callback(frame_t *dst, uint32_t n) {
         usb_buf[i].r = 0;
     }
 
-    // Stream B: Bluetooth, already resampled to the DAC rate by Core 1. Pad
-    // shortfall with silence (BT is allowed to lag/underrun without dropping USB).
-    uint32_t got_bt = ring_read(&g_bt_ring, bt_buf, n);
+    // Stream B: Bluetooth, already resampled to the DAC rate by Core 1.
+    //
+    // Jitter-buffer prime gate. A2DP arrives in bursts, and nothing else builds
+    // the ring up to a cushion (the resampler control loop only trims rate, far
+    // too weakly to acquire depth). So gate playback on fill: stay silent until
+    // the ring reaches RING_TARGET_FILL, then play; on any underrun, re-prime to
+    // rebuild the cushion. This turns sporadic burst gaps (which sound robotic)
+    // into a single brief silence while re-priming. BT latency rises by ~the
+    // target depth (~42 ms), which is fine — BT is allowed to lag.
+    uint32_t got_bt = 0;
+    if (g_bt_priming) {
+        if (ring_count(&g_bt_ring) >= RING_TARGET_FILL) g_bt_priming = false;
+    }
+    if (!g_bt_priming) {
+        got_bt = ring_read(&g_bt_ring, bt_buf, n);
+        if (got_bt < n) g_bt_priming = true;  // underran the cushion; rebuild it
+    }
     for (uint32_t i = got_bt; i < n; i++) {
         bt_buf[i].l = 0;
         bt_buf[i].r = 0;
@@ -64,9 +83,11 @@ void audio_block_callback(frame_t *dst, uint32_t n) {
 static void health_log(void) {
     uint32_t usb_fifo = usb_audio_fifo_level();
     uint32_t bt_ring = ring_count(&g_bt_ring);
-    printf("usb[conn=%d mnt=%d alt=%d] usb_fifo=%lu bt_ring=%lu (target=%u)\n",
+    printf("usb[conn=%d mnt=%d alt=%d] usb_fifo=%lu bt_ring=%lu prime=%d "
+           "(target=%u)\n",
            usb_audio_connected(), usb_audio_mounted(), usb_audio_streaming(),
-           (unsigned long)usb_fifo, (unsigned long)bt_ring, RING_TARGET_FILL);
+           (unsigned long)usb_fifo, (unsigned long)bt_ring, (int)g_bt_priming,
+           RING_TARGET_FILL);
 }
 
 int main(void) {

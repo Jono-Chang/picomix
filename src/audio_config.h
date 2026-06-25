@@ -46,14 +46,17 @@ typedef struct {
 // ---------------------------------------------------------------------------
 // Inter-core ring buffer (Core 1 BT producer -> Core 0 consumer)
 // ---------------------------------------------------------------------------
-// Capacity MUST be a power of two (ring_buffer.h masks indices). ~20 ms of
-// slack absorbs SBC frame jitter and the resampler's bursty output.
-//   48000 * 0.020 = 960 frames -> round up to 1024 (power of two).
-#define RING_CAPACITY_FRAMES 1024u  // ~21 ms @ 48 kHz, power of two
+// Capacity MUST be a power of two (ring_buffer.h masks indices). A2DP delivers
+// SBC frames in bursts with tens of ms of jitter, so this doubles as a jitter
+// buffer. ~85 ms of depth tolerates that comfortably (BT is allowed to lag).
+//   48000 * 0.085 = 4080 frames -> 4096 (power of two). 4096*4 B = 16 KB.
+#define RING_CAPACITY_FRAMES 4096u  // ~85 ms @ 48 kHz, power of two
 
-// Target steady-state fill for the BT ring. The resampler control loop steers
-// the ring toward this level: it IS the cross-core feedback signal. Half-full
-// gives equal headroom against underrun and overrun.
-#define RING_TARGET_FILL (RING_CAPACITY_FRAMES / 2u)  // 512 frames (~10 ms)
+// Target steady-state fill for the BT ring, and the prime threshold: the
+// consumer holds BT silent until the ring reaches this level (jitter-buffer
+// fill), then plays; the resampler control loop steers the ring toward it (it
+// IS the cross-core feedback signal). Half-full gives ~42 ms of cushion each
+// way against underrun/overrun — well within "BT may lag".
+#define RING_TARGET_FILL (RING_CAPACITY_FRAMES / 2u)  // 2048 frames (~42 ms)
 
 #endif  // PICOMIX_AUDIO_CONFIG_H
