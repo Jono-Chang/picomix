@@ -47,12 +47,26 @@ extern "C" {
 // UAC2 speaker audio class — RECONCILE WITH usb_descriptors.c
 // ---------------------------------------------------------------------------
 // These values mirror the TinyUSB uac2_speaker example for stereo/16-bit/48k
-// with a feedback EP. Copy the exact numbers from the version-matched example;
-// the ones here are a reasonable starting point.
-#define CFG_TUD_AUDIO_FUNC_1_DESC_LEN \
-    0  // TODO: TUD_AUDIO_SPEAKER_STEREO_FB_DESC_LEN from the copied descriptors
+// with a feedback EP. VERIFY against the version-matched example: the
+// CFG_TUD_AUDIO_* names and the descriptor macros are coupled and drift.
+//
+// CFG_TUD_AUDIO_FUNC_1_DESC_LEN uses the convenience length macro from
+// audio_device.h. It is only expanded later (inside the class headers, after
+// the macro is defined), so referencing it here is fine — this is exactly how
+// the TinyUSB example does it.
+#define CFG_TUD_AUDIO_FUNC_1_DESC_LEN TUD_AUDIO_SPEAKER_STEREO_FB_DESC_LEN
 
 #define CFG_TUD_AUDIO_FUNC_1_N_AS_INT 1  // one audio streaming interface (OUT)
+
+// RX (host -> device) PCM format: stereo, 16-bit. These feed both the
+// descriptor (Type-I format) and the internal FIFO/decode sizing.
+#define CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX 2
+#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_N_BYTES_PER_SAMPLE_RX 2  // 16-bit
+#define CFG_TUD_AUDIO_FUNC_1_FORMAT_1_RESOLUTION_RX 16
+
+// We do PCM passthrough — no TinyUSB-side type encoding/decoding.
+#define CFG_TUD_AUDIO_ENABLE_ENCODING 0
+#define CFG_TUD_AUDIO_ENABLE_DECODING 0
 
 // EP buffer sizing for stereo, 16-bit, 48 kHz. One full-speed frame = 1 ms:
 //   48 samples * 2 ch * 2 bytes = 192 bytes; +1 sample slack for async = 196.
@@ -60,11 +74,14 @@ extern "C" {
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ (CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX * 2)
 #define CFG_TUD_AUDIO_ENABLE_EP_OUT 1
 
-// Asynchronous feedback IN endpoint (host paces sends to the DAC clock).
+// Asynchronous feedback IN endpoint (host paces sends to the DAC clock). The
+// FORMAT_CORRECTION shim fixes the 16.16 vs 10.14 feedback format quirk that
+// bites on full-speed RP2040/RP2350 hosts.
 #define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP 1
+#define CFG_TUD_AUDIO_ENABLE_FEEDBACK_FORMAT_CORRECTION 1
 #define CFG_TUD_AUDIO_FUNC_1_EP_IN_SZ_MAX 4  // feedback is a 4-byte value
 
-// Control buffer for class requests.
+// Control buffer for class requests (clock freq / mute / volume).
 #define CFG_TUD_AUDIO_FUNC_1_CTRL_BUF_SZ 64
 
 #ifdef __cplusplus

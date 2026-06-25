@@ -75,8 +75,8 @@ src/ring_buffer.h        lock-free SPSC stereo ring                       [compl
 src/mixer.h              saturating two-stream stereo mix                 [complete]
 src/resampler.{h,c}      linear-interp async SRC + fill control loop      [complete]
 src/i2s_dac.{h,c}        I2S master via pico_audio_i2s (pico-extras)      [done*]
-src/usb_audio.{h,c}      UAC2 speaker + async feedback                    [STUB]
-src/usb_descriptors.c    UAC2 descriptors                                 [STUB]
+src/usb_audio.{h,c}      UAC2 speaker + async feedback                    [done†]
+src/usb_descriptors.c    UAC2 descriptors                                 [done†]
 src/tusb_config.h        TinyUSB device-mode UAC2 config                  [config]
 src/bt_audio.{h,c}       A2DP sink + SBC decode on Core 1                 [STUB]
 src/btstack_config.h     BTstack features + HCI buffers                   [config]
@@ -139,13 +139,20 @@ them). Without pico-extras the build still links, but `i2s_dac_init()` fails
 loudly — the raw PIO+DMA alternative is outlined in the file but intentionally
 left unimplemented rather than shipping an unverified PIO program.
 
+**`usb_audio.c` / `usb_descriptors.c` — implemented (`†` verify against your
+TinyUSB):** modeled on the TinyUSB `uac2_speaker` example — full device + config
+descriptors (clock source, input/feature/output terminals, async OUT EP +
+feedback IN EP), the RX→FIFO copy, `tud_audio_feedback_params_cb` (fixed at the
+DAC rate; fine ppm trim is the TODO in `usb_audio_update_feedback`), alt-setting
+FIFO reset, and the clock + feature-unit control handlers. Single audio function
+— no CDC/HID (that composite is the flaky combo, which is why logs go over RTT).
+`CFG_TUSB_MCU = OPT_MCU_RP2040` is correct for RP2350. **Before trusting it, diff
+the descriptors and verify every audio callback signature against the
+`uac2_speaker` example in your vendored TinyUSB** — the macro arg lists,
+`audio_control_request_t`, and the callback signatures drift between versions.
+
 **Stubbed (correct shape + TODOs, intentionally not faked):**
 
-- **`usb_audio.c` / `usb_descriptors.c`** — **copy the descriptor set from the
-  TinyUSB `uac2_speaker` example that matches your installed TinyUSB version**,
-  and **verify every audio callback signature** (they drift between versions).
-  Single audio function — no CDC/HID (that composite is the flaky combo, which is
-  why logs go over RTT). `CFG_TUSB_MCU = OPT_MCU_RP2040` is correct for RP2350.
 - **`bt_audio.c`** — model on BTstack's `a2dp_sink_demo`: `cyw43_arch_init`,
   `l2cap_init`, A2DP sink + SBC decoder (+ optional AVRCP),
   `btstack_run_loop_execute()`. On each decoded PCM chunk, call

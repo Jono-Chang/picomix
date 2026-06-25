@@ -5,10 +5,12 @@
 // reconciled to the DAC clock via an asynchronous feedback IN endpoint: we
 // publish a feedback value so the host paces its sends to the DAC's true rate.
 //
-// STUB: the FIFO plumbing and feedback publishing are sketched; the descriptor
-// set and exact TinyUSB callback signatures must be brought in from the
-// installed TinyUSB version's uac2_speaker example (they drift between
-// versions). Single audio function only — no CDC/HID composite.
+// IMPLEMENTED (modeled on TinyUSB's uac2_speaker example): FIFO plumbing,
+// RX->FIFO copy, feedback params, alt-setting handling, and clock/feature-unit
+// control requests. The descriptor set and the exact TinyUSB callback
+// signatures still MUST be verified against the installed TinyUSB version's
+// uac2_speaker example (they drift between versions). Single audio function
+// only — no CDC/HID composite.
 
 #ifndef PICOMIX_USB_AUDIO_H
 #define PICOMIX_USB_AUDIO_H

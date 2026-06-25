@@ -1,13 +1,16 @@
-// usb_audio.c — UAC2 speaker + async feedback. STUB.
+// usb_audio.c — UAC2 speaker + async feedback.
 //
-// Implements the host->device audio sink and the FIFO the mixer drains. The
-// descriptor set and the exact audio callback signatures MUST be copied from
-// the installed TinyUSB version's `examples/device/uac2_speaker` (see
-// usb_descriptors.c) — the audio class callbacks drift between TinyUSB versions,
-// so VERIFY EVERY SIGNATURE against your tree before relying on this.
+// MODELED ON the TinyUSB example examples/device/uac2_speaker. The FIFO, the
+// RX->FIFO copy, and the feedback wiring here are real and self-contained. The
+// audio class CALLBACK SIGNATURES and the control-request idioms
+// (audio_control_request_t, tud_audio_buffer_and_schedule_control_xfer, the
+// audio_control_cur_*/range_* helper types) DO drift between TinyUSB versions —
+// VERIFY every callback below against the uac2_speaker example in your vendored
+// TinyUSB before trusting it. A signature mismatch shows up as a silently
+// non-streaming device.
 //
-// Single audio function only: no CDC, no HID. The UAC+CDC composite is the
-// flaky combination on RP2040/RP2350; that's exactly why logging goes over RTT.
+// Single audio function: no CDC, no HID. (The UAC+CDC composite is the flaky
+// combo on RP2040/RP2350 — exactly why logging is on RTT.)
 
 #include "usb_audio.h"
 
@@ -15,47 +18,56 @@
 
 #include "tusb.h"
 
+#include "audio_config.h"
+
+// Entity IDs — MUST match usb_descriptors.c.
+enum {
+    UAC2_ENTITY_CLOCK = 0x04,
+    UAC2_ENTITY_SPK_INPUT_TERMINAL = 0x01,
+    UAC2_ENTITY_SPK_FEATURE_UNIT = 0x02,
+    UAC2_ENTITY_SPK_OUTPUT_TERMINAL = 0x03,
+};
+
 // ---------------------------------------------------------------------------
-// Host-audio FIFO (stream A)
+// Host-audio FIFO (stream A): SPSC, USB producer -> Core 0 mixer consumer.
 // ---------------------------------------------------------------------------
-// Decoded host PCM lands here from the TinyUSB audio RX callback and is drained
-// by the Core 0 mixer. Sized for a few blocks of slack. This is a plain SPSC
-// FIFO on a single core (USB IRQ producer, mixer consumer) — for the cross-core
-// path see ring_buffer.h; here a smaller dedicated FIFO keeps USB latency tight.
-#define USB_FIFO_FRAMES 512u  // ~10 ms @ 48 kHz; power-of-two not required here
+// Both sides live on Core 0 (RX callback vs. mixer), so this is a single-core
+// SPSC FIFO: producer owns head, consumer owns tail. Sized for a few ms of
+// slack; we keep USB latency tight rather than buffering deeply.
+#define USB_FIFO_FRAMES 512u  // ~10 ms @ 48 kHz
 
 static struct {
     frame_t buf[USB_FIFO_FRAMES];
-    volatile uint32_t head;
-    volatile uint32_t tail;
+    volatile uint32_t head;  // producer (RX cb)
+    volatile uint32_t tail;  // consumer (mixer)
 } s_fifo;
 
 static inline uint32_t usb_fifo_count(void) { return s_fifo.head - s_fifo.tail; }
+static inline uint32_t usb_fifo_space(void) {
+    return USB_FIFO_FRAMES - usb_fifo_count();
+}
 
 // ---------------------------------------------------------------------------
-// Async feedback state
+// Audio control state (clock + feature unit)
 // ---------------------------------------------------------------------------
-// The feedback IN endpoint publishes the DAC's true rate so the host paces its
-// isochronous OUT sends. Format is Q16.16 samples-per-(micro)frame in the
-// classic UAC2 representation; TinyUSB exposes a helper but the value is
-// finicky on RP2350 and usually needs hand-tuning. KEEP THIS ISOLATED.
-static volatile uint32_t s_feedback_value;  // current published feedback (raw)
+static uint32_t s_sample_rate = USB_SAMPLE_RATE_HZ;  // host-side nominal (48k)
+static int8_t s_mute[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];   // [0]=master
+static int16_t s_volume[CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1];  // 1/256 dB
 
 void usb_audio_init(void) {
     memset(&s_fifo, 0, sizeof(s_fifo));
-    s_feedback_value = 0;
+    memset(s_mute, 0, sizeof(s_mute));
+    for (size_t i = 0; i < sizeof(s_volume) / sizeof(s_volume[0]); i++) {
+        s_volume[i] = 0;  // 0 dB
+    }
+    s_sample_rate = USB_SAMPLE_RATE_HZ;
 
-    // TODO: init TinyUSB device stack. rhport 0 on RP2350.
-    //   tusb_init();   // or tud_init(BOARD_TUD_RHPORT)
-    // Descriptors are provided by usb_descriptors.c (copy from uac2_speaker).
+    // Init the TinyUSB device stack. rhport 0 on RP2350. Descriptors come from
+    // usb_descriptors.c.
     tusb_init();
 }
 
-void usb_audio_task(void) {
-    // Pump the device stack. Must be called frequently (the Core 0 service loop
-    // does). Keep nothing else heavy on this path so USB stays low-latency.
-    tud_task();
-}
+void usb_audio_task(void) { tud_task(); }
 
 uint32_t usb_audio_read(frame_t *dst, uint32_t n) {
     uint32_t avail = usb_fifo_count();
@@ -73,34 +85,172 @@ uint32_t usb_audio_fifo_level(void) { return usb_fifo_count(); }
 // ---------------------------------------------------------------------------
 // FEEDBACK — ISOLATED, HAND-TUNE HERE ONLY.
 // ---------------------------------------------------------------------------
-// TinyUSB's built-in feedback computation is known to be finicky on RP2040/
-// RP2350. Two options:
-//   1) Let TinyUSB compute it from the master clock (tud_audio_feedback_params
-//      / TUD_OPT_HIGH_SPEED config) — try first.
-//   2) Publish a hand-computed value here from the measured DAC drain rate.
-// Until the I2S engine is live and a real rate measurement exists, this is a
-// no-op so it can't perturb enumeration.
+// We let TinyUSB compute and ship the feedback value from its SOF interrupt via
+// tud_audio_feedback_params_cb() below; that's the robust default. The
+// per-loop hook here is the place to apply a measured ppm trim once the DAC is
+// running and you have a real DAC-vs-USB-frame rate estimate. Kept a no-op so
+// it can't perturb the SOF-driven feedback during bring-up.
 void usb_audio_update_feedback(void) {
-    // TODO: compute feedback from the DAC's true rate vs USB SOF and publish via
-    //   tud_audio_n_fb_set(0, s_feedback_value);
-    // Q16.16 nominal for 48 kHz full-speed (1 ms frame) = 48 << 16. Trim by the
-    // measured ppm error between the DAC clock and the USB frame clock.
-    (void)s_feedback_value;
+    // TODO: if hand-tuning, compute the DAC's true rate vs the USB SOF clock and
+    //   tud_audio_n_fb_set(0, q16_16_value);
+    // Nominal full-speed value for 48 kHz = 48 << 16 in 16.16 (FORMAT_CORRECTION
+    // converts to the on-wire 10.14). Trim by the measured ppm error.
 }
 
-// ---------------------------------------------------------------------------
+// ===========================================================================
 // TinyUSB audio callbacks — VERIFY SIGNATURES against your TinyUSB version.
-// ---------------------------------------------------------------------------
-// The real RX path copies received host frames into s_fifo. Sketch only:
-//
-// bool tud_audio_rx_done_post_read_cb(uint8_t rhport, uint16_t n_bytes_received,
-//                                     uint8_t func_id, uint8_t ep_out,
-//                                     uint8_t cur_alt_setting) {
-//     // read from the audio EP FIFO, write frames into s_fifo (drop on overflow
-//     // — prioritise USB latency over completeness), return true.
-// }
-//
-// Also typically needed (names/signatures vary by version):
-//   tud_audio_set_itf_cb / tud_audio_set_itf_close_EP_cb  (alt-setting changes)
-//   tud_audio_feedback_params_cb / tud_audio_feedback_format_cb (feedback)
-// Copy the exact set from examples/device/uac2_speaker for your TinyUSB tree.
+// ===========================================================================
+
+// Tell TinyUSB how to generate the async feedback value. FREQUENCY_FIXED ships
+// a constant feedback at the DAC rate — enough to enumerate and stream; the
+// fine ppm trim is the TODO in usb_audio_update_feedback(). For a self-closing
+// loop you can switch method to AUDIO_FEEDBACK_METHOD_FIFO_COUNT (TinyUSB then
+// steers feedback to hold its OUT FIFO half full).
+bool tud_audio_feedback_params_cb(uint8_t func_id, uint8_t alt_itf,
+                                  audio_feedback_params_t *feedback_param) {
+    (void)func_id;
+    (void)alt_itf;
+    feedback_param->method = AUDIO_FEEDBACK_METHOD_FREQUENCY_FIXED;
+    feedback_param->sample_freq = DAC_SAMPLE_RATE_HZ;
+    return true;
+}
+
+// Host audio arrived on the OUT EP. Pull it from the class FIFO into ours,
+// converting bytes -> stereo frames. On overflow we drop the newest frames
+// (never block, never advance the consumer's tail): prioritise USB latency over
+// completeness. Steady state shouldn't overflow because feedback matches rates.
+bool tud_audio_rx_done_pre_read_cb(uint8_t rhport, uint16_t n_bytes_received,
+                                   uint8_t func_id, uint8_t ep_out,
+                                   uint8_t cur_alt_setting) {
+    (void)func_id;
+    (void)ep_out;
+    (void)cur_alt_setting;
+
+    static uint8_t tmp[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ];
+    uint16_t want = n_bytes_received;
+    if (want > sizeof(tmp)) want = sizeof(tmp);
+
+    uint16_t got = tud_audio_read(tmp, want);
+    uint32_t frames = got / sizeof(frame_t);
+
+    const frame_t *src = (const frame_t *)tmp;
+    uint32_t space = usb_fifo_space();
+    if (frames > space) frames = space;  // drop overflow tail
+
+    uint32_t head = s_fifo.head;
+    for (uint32_t i = 0; i < frames; i++) {
+        s_fifo.buf[(head + i) % USB_FIFO_FRAMES] = src[i];
+    }
+    s_fifo.head = head + frames;
+
+    (void)rhport;
+    return true;
+}
+
+// Alt-setting selected (host opened or switched the streaming interface). Clear
+// stale audio so a fresh stream starts clean.
+bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_request) {
+    (void)rhport;
+    uint8_t const itf = tu_u16_low(tu_le16toh(p_request->wIndex));
+    uint8_t const alt = tu_u16_low(tu_le16toh(p_request->wValue));
+    (void)itf;
+    (void)alt;
+    s_fifo.head = s_fifo.tail;  // reset FIFO (consumer-safe: both indices equal)
+    return true;
+}
+
+// Streaming EP closed (host went to alt 0). Drop buffered audio.
+bool tud_audio_set_itf_close_EP_cb(uint8_t rhport,
+                                   tusb_control_request_t const *p_request) {
+    (void)rhport;
+    (void)p_request;
+    s_fifo.head = s_fifo.tail;
+    return true;
+}
+
+// ---- Control GET requests (clock frequency / valid, feature unit) ----------
+static bool clock_get_request(uint8_t rhport, audio_control_request_t const *request) {
+    if (request->bControlSelector == AUDIO_CS_CTRL_SAM_FREQ) {
+        if (request->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_4_t cur = {.bCur = (int32_t)tu_htole32(s_sample_rate)};
+            return tud_audio_buffer_and_schedule_control_xfer(
+                rhport, (tusb_control_request_t const *)request, &cur, sizeof(cur));
+        }
+        if (request->bRequest == AUDIO_CS_REQ_RANGE) {
+            // Single fixed sub-range = the DAC rate.
+            audio_control_range_4_n_t(1) rng = {
+                .wNumSubRanges = tu_htole16(1),
+                .subrange[0] = {.bMin = (int32_t)USB_SAMPLE_RATE_HZ,
+                                .bMax = (int32_t)USB_SAMPLE_RATE_HZ,
+                                .bRes = 0}};
+            return tud_audio_buffer_and_schedule_control_xfer(
+                rhport, (tusb_control_request_t const *)request, &rng, sizeof(rng));
+        }
+    } else if (request->bControlSelector == AUDIO_CS_CTRL_CLK_VALID &&
+               request->bRequest == AUDIO_CS_REQ_CUR) {
+        audio_control_cur_1_t valid = {.bCur = 1};
+        return tud_audio_buffer_and_schedule_control_xfer(
+            rhport, (tusb_control_request_t const *)request, &valid, sizeof(valid));
+    }
+    return false;
+}
+
+static bool feature_unit_get_request(uint8_t rhport,
+                                     audio_control_request_t const *request) {
+    if (request->bControlSelector == AUDIO_FU_CTRL_MUTE &&
+        request->bRequest == AUDIO_CS_REQ_CUR) {
+        audio_control_cur_1_t cur = {.bCur = s_mute[request->bChannelNumber]};
+        return tud_audio_buffer_and_schedule_control_xfer(
+            rhport, (tusb_control_request_t const *)request, &cur, sizeof(cur));
+    }
+    if (request->bControlSelector == AUDIO_FU_CTRL_VOLUME) {
+        if (request->bRequest == AUDIO_CS_REQ_CUR) {
+            audio_control_cur_2_t cur = {
+                .bCur = tu_htole16(s_volume[request->bChannelNumber])};
+            return tud_audio_buffer_and_schedule_control_xfer(
+                rhport, (tusb_control_request_t const *)request, &cur, sizeof(cur));
+        }
+        if (request->bRequest == AUDIO_CS_REQ_RANGE) {
+            audio_control_range_2_n_t(1) rng = {
+                .wNumSubRanges = tu_htole16(1),
+                .subrange[0] = {.bMin = tu_htole16(-90 * 256),  // -90 dB
+                                .bMax = tu_htole16(0),           //   0 dB
+                                .bRes = tu_htole16(256)}};       //   1 dB step
+            return tud_audio_buffer_and_schedule_control_xfer(
+                rhport, (tusb_control_request_t const *)request, &rng, sizeof(rng));
+        }
+    }
+    return false;
+}
+
+bool tud_audio_get_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request) {
+    audio_control_request_t const *request =
+        (audio_control_request_t const *)p_request;
+    if (request->bEntityID == UAC2_ENTITY_CLOCK)
+        return clock_get_request(rhport, request);
+    if (request->bEntityID == UAC2_ENTITY_SPK_FEATURE_UNIT)
+        return feature_unit_get_request(rhport, request);
+    return false;
+}
+
+// ---- Control SET requests (mute / volume; clock is fixed so ignore) --------
+bool tud_audio_set_req_entity_cb(uint8_t rhport, tusb_control_request_t const *p_request,
+                                 uint8_t *buf) {
+    (void)rhport;
+    audio_control_request_t const *request =
+        (audio_control_request_t const *)p_request;
+
+    if (request->bEntityID == UAC2_ENTITY_SPK_FEATURE_UNIT) {
+        if (request->bControlSelector == AUDIO_FU_CTRL_MUTE) {
+            s_mute[request->bChannelNumber] = ((audio_control_cur_1_t *)buf)->bCur;
+            return true;
+        }
+        if (request->bControlSelector == AUDIO_FU_CTRL_VOLUME) {
+            s_volume[request->bChannelNumber] =
+                (int16_t)tu_le16toh(((audio_control_cur_2_t *)buf)->bCur);
+            return true;
+        }
+    }
+    // Clock is a fixed source; accept (ignore) any SET so the host doesn't error.
+    return true;
+}
