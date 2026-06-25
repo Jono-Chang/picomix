@@ -33,6 +33,14 @@ uint32_t usb_audio_read(frame_t *dst, uint32_t n);
 // Current host-side FIFO fill in frames, for the 1 Hz RTT health log.
 uint32_t usb_audio_fifo_level(void);
 
+// USB link state, for the RTT health log / bring-up:
+//   connected = device sees the host (bus + VBUS) and is past reset
+//   mounted   = enumerated + configured by the host
+//   alt       = current streaming-interface alt setting (1 = host opened audio)
+int usb_audio_connected(void);
+int usb_audio_mounted(void);
+int usb_audio_streaming(void);
+
 // Update the asynchronous feedback value from the DAC's measured rate. Called
 // from the Core 0 service loop. See usb_audio.c for the (finicky) format.
 void usb_audio_update_feedback(void);

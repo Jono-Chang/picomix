@@ -64,8 +64,9 @@ void audio_block_callback(frame_t *dst, uint32_t n) {
 static void health_log(void) {
     uint32_t usb_fifo = usb_audio_fifo_level();
     uint32_t bt_ring = ring_count(&g_bt_ring);
-    printf("usb_fifo=%lu bt_ring=%lu (target=%u)\n", (unsigned long)usb_fifo,
-           (unsigned long)bt_ring, RING_TARGET_FILL);
+    printf("usb[conn=%d mnt=%d alt=%d] usb_fifo=%lu bt_ring=%lu (target=%u)\n",
+           usb_audio_connected(), usb_audio_mounted(), usb_audio_streaming(),
+           (unsigned long)usb_fifo, (unsigned long)bt_ring, RING_TARGET_FILL);
 }
 
 int main(void) {

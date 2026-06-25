@@ -82,6 +82,13 @@ uint32_t usb_audio_read(frame_t *dst, uint32_t n) {
 
 uint32_t usb_audio_fifo_level(void) { return usb_fifo_count(); }
 
+// Current streaming-interface alt setting (set in tud_audio_set_itf_cb below).
+static volatile uint8_t s_streaming_alt;
+
+int usb_audio_connected(void) { return tud_connected() ? 1 : 0; }
+int usb_audio_mounted(void) { return tud_mounted() ? 1 : 0; }
+int usb_audio_streaming(void) { return s_streaming_alt; }
+
 // ---------------------------------------------------------------------------
 // FEEDBACK — ISOLATED, HAND-TUNE HERE ONLY.
 // ---------------------------------------------------------------------------
@@ -154,7 +161,7 @@ bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_reques
     uint8_t const itf = tu_u16_low(tu_le16toh(p_request->wIndex));
     uint8_t const alt = tu_u16_low(tu_le16toh(p_request->wValue));
     (void)itf;
-    (void)alt;
+    s_streaming_alt = alt;      // 1 = host opened the audio stream
     s_fifo.head = s_fifo.tail;  // reset FIFO (consumer-safe: both indices equal)
     return true;
 }
@@ -164,6 +171,7 @@ bool tud_audio_set_itf_close_EP_cb(uint8_t rhport,
                                    tusb_control_request_t const *p_request) {
     (void)rhport;
     (void)p_request;
+    s_streaming_alt = 0;
     s_fifo.head = s_fifo.tail;
     return true;
 }
