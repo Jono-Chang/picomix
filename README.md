@@ -78,7 +78,7 @@ src/i2s_dac.{h,c}        I2S master via pico_audio_i2s (pico-extras)      [done*
 src/usb_audio.{h,c}      UAC2 speaker + async feedback                    [done†]
 src/usb_descriptors.c    UAC2 descriptors                                 [done†]
 src/tusb_config.h        TinyUSB device-mode UAC2 config                  [config]
-src/bt_audio.{h,c}       A2DP sink + SBC decode on Core 1                 [STUB]
+src/bt_audio.{h,c}       A2DP sink + SBC decode on Core 1                 [done†]
 src/btstack_config.h     BTstack features + HCI buffers                   [config]
 src/main.c               Core 0 loop, mixer callback, Core 1 launch       [complete]
 ```
@@ -151,13 +151,20 @@ the descriptors and verify every audio callback signature against the
 `uac2_speaker` example in your vendored TinyUSB** — the macro arg lists,
 `audio_control_request_t`, and the callback signatures drift between versions.
 
-**Stubbed (correct shape + TODOs, intentionally not faked):**
+**`bt_audio.c` — implemented (`†` verify against your BTstack):** Core 1 brings
+up `cyw43_arch_init` → `l2cap_init` → `sdp_init` → `a2dp_sink_init` + an SBC
+stream endpoint (44.1 kHz stereo) → SDP records (A2DP sink, AVRCP controller,
+device ID) → `hci_power_control(ON)` → `btstack_run_loop_execute()`. Incoming
+media packets are header-stripped and SBC-decoded; the decoder's PCM callback
+runs `resampler_track_fill(ring_count)` then resamples into `g_bt_ring`. The
+resampler auto-reconfigures if the stream rate isn't 44.1 kHz. All cyw43/BTstack
+calls stay on Core 1; only `g_bt_ring` crosses cores. **Verify the SBC-decoder
+API** — recent BTstack uses the bluedroid *instance* form (used here); older
+trees use `btstack_sbc_decoder_init()` + `_process_data()` (noted inline). AVRCP
+SDP is registered but the transport-control event handler is left as a TODO.
 
-- **`bt_audio.c`** — model on BTstack's `a2dp_sink_demo`: `cyw43_arch_init`,
-  `l2cap_init`, A2DP sink + SBC decoder (+ optional AVRCP),
-  `btstack_run_loop_execute()`. On each decoded PCM chunk, call
-  `resampler_track_fill(ring_count)`, then resample and `ring_write` into
-  `g_bt_ring`. **Keep all cyw43/BTstack calls on Core 1.**
+All four stubs are now implemented. Remaining work is hardware verification and
+version reconciliation (the `*`/`†` notes), not new scaffolding.
 
 ## Bring-up order
 
