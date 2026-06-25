@@ -4,9 +4,15 @@
 // timebase for the whole system. Pins are fixed by the Audio Pack:
 //   GP9  = DATA, GP10 = BCLK, GP11 = LRCLK (clock base 10).
 //
-// Contract: once started, the I2S engine calls audio_block_callback(dst, n)
-// forever, paced by the I2S clock, asking for n = FRAMES_PER_BLOCK stereo
-// frames each time. The callback must be allocation-free and non-blocking.
+// Contract: once started, audio_block_callback(dst, n) is invoked once per
+// block, paced by the I2S clock, asking for n = FRAMES_PER_BLOCK stereo frames
+// each time. The callback must be allocation-free and non-blocking.
+//
+// Pacing detail: the implementation (pico_audio_i2s) drives DMA from its own
+// IRQ but has no user callback hook, so buffers are filled by i2s_dac_task(),
+// which the Core 0 service loop must pump. take_audio_buffer() only frees a
+// buffer once the DMA has drained it, so the fill rate is still governed by the
+// I2S clock — the callback runs once per block, no faster.
 
 #ifndef PICOMIX_I2S_DAC_H
 #define PICOMIX_I2S_DAC_H

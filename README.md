@@ -74,7 +74,7 @@ src/audio_config.h       rates, sizes, pins, frame_t, sample_t            [compl
 src/ring_buffer.h        lock-free SPSC stereo ring                       [complete]
 src/mixer.h              saturating two-stream stereo mix                 [complete]
 src/resampler.{h,c}      linear-interp async SRC + fill control loop      [complete]
-src/i2s_dac.{h,c}        PIO+DMA I2S master output                        [STUB]
+src/i2s_dac.{h,c}        I2S master via pico_audio_i2s (pico-extras)      [done*]
 src/usb_audio.{h,c}      UAC2 speaker + async feedback                    [STUB]
 src/usb_descriptors.c    UAC2 descriptors                                 [STUB]
 src/tusb_config.h        TinyUSB device-mode UAC2 config                  [config]
@@ -130,11 +130,17 @@ steady. Watching these confirms each clock-recovery loop is stable.
 `resampler.{h,c}`, `main.c` (mixer callback + dual-core launch + health log),
 the CMake/TinyUSB/BTstack config scaffolding.
 
+**`i2s_dac.c` — implemented (`*` requires pico-extras):** built on
+`pico_audio_i2s`, which ships the tested standard-I2S PIO program + clock math
+(the PCM5100A needs true I2S timing, not left-justified). Set `PICO_EXTRAS_PATH`
+so the build finds it. The mixer is filled by `i2s_dac_task()`, pumped from the
+Core 0 loop and paced by the I2S clock (buffers free up only as the DAC drains
+them). Without pico-extras the build still links, but `i2s_dac_init()` fails
+loudly — the raw PIO+DMA alternative is outlined in the file but intentionally
+left unimplemented rather than shipping an unverified PIO program.
+
 **Stubbed (correct shape + TODOs, intentionally not faked):**
 
-- **`i2s_dac.c`** — wire to `pico_audio_i2s` (pico-extras) on pins 9/10/11, or
-  hand-write a PIO I2S program + ping-pong DMA. Must call
-  `audio_block_callback(dst, FRAMES_PER_BLOCK)` forever, paced by the I2S clock.
 - **`usb_audio.c` / `usb_descriptors.c`** — **copy the descriptor set from the
   TinyUSB `uac2_speaker` example that matches your installed TinyUSB version**,
   and **verify every audio callback signature** (they drift between versions).
@@ -148,8 +154,9 @@ the CMake/TinyUSB/BTstack config scaffolding.
 
 ## Bring-up order
 
-1. **Silence end to end.** Implement `i2s_dac.c` so the DAC clocks with both
-   inputs idle. You should hear silence (not noise) out the jack.
+1. **Silence end to end.** Set `PICO_EXTRAS_PATH`, build, and flash. With both
+   inputs idle the DAC clocks via `i2s_dac.c` and you should hear silence (not
+   noise) out the jack. Watch RTT for `i2s_dac_init: I2S master up`.
 2. **USB only.** Bring up `usb_audio.c` + descriptors; play from the computer.
 3. **Bluetooth only.** Bring up `bt_audio.c`; play from the phone. Watch
    `bt_ring` settle near `target`.

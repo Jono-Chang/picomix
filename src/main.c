@@ -97,6 +97,10 @@ int main(void) {
         // Service USB as often as possible to keep the host->device path tight.
         usb_audio_task();
 
+        // Refill any I2S blocks the DAC has drained (runs audio_block_callback;
+        // paced by the I2S clock — see i2s_dac.h). Non-blocking.
+        i2s_dac_task();
+
         // TODO: steer the host send rate to the DAC clock. Keep this isolated
         // (see usb_audio_update_feedback) — TinyUSB feedback is finicky on
         // RP2350 and usually needs hand-tuning.
