@@ -18,9 +18,14 @@
 #include <math.h>
 #include <string.h>
 
+#include "hardware/structs/usb_dpram.h"  // RP2350 USB DPRAM (ISO EP close workaround)
 #include "tusb.h"
 
 #include "audio_config.h"
+
+// Hardware EP number of the audio data OUT endpoint (and its shared feedback IN
+// endpoint). MUST match EPNUM_AUDIO_OUT/_FB in usb_descriptors.c.
+#define USB_AUDIO_EP_NUM 1
 
 // Entity IDs — MUST match usb_descriptors.c.
 enum {
@@ -31,23 +36,28 @@ enum {
 };
 
 // ---------------------------------------------------------------------------
-// Host-audio FIFO (stream A): SPSC, USB producer -> Core 0 mixer consumer.
+// Host-audio buffering (stream A): TinyUSB's own EP-OUT FIFO is the buffer.
 // ---------------------------------------------------------------------------
-// Both sides live on Core 0 (RX callback vs. mixer), so this is a single-core
-// SPSC FIFO: producer owns head, consumer owns tail. Sized for a few ms of
-// slack; we keep USB latency tight rather than buffering deeply.
-#define USB_FIFO_FRAMES 512u  // ~10 ms @ 48 kHz
+// We do NOT keep a second software FIFO. The RX callback leaves received audio
+// in TinyUSB's ep_out_ff and the mixer pulls it via tud_audio_read() at the DAC
+// consumption rate. This is essential for clock recovery: the asynchronous
+// feedback method AUDIO_FEEDBACK_METHOD_FIFO_COUNT steers the host's send rate to
+// hold ep_out_ff half full, so that FIFO's fill level MUST reflect the true
+// producer-vs-consumer balance. An earlier design drained ep_out_ff inside the
+// RX callback into a private FIFO; that left ep_out_ff perpetually empty at the
+// point TinyUSB samples it (audio_device.c), so feedback pinned the host at its
+// maximum send rate and the private FIFO overflowed ~500 frames/s — the periodic
+// "talking through a fan" dropouts. Depth/target come from
+// CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ in tusb_config.h.
+//
+// Both producer (USB RX via tud_task) and consumer (mixer via i2s_dac_task) run
+// on Core 0's service loop, so accesses never overlap; tud_audio's FIFO is SPSC-
+// safe regardless.
 
-static struct {
-    frame_t buf[USB_FIFO_FRAMES];
-    volatile uint32_t head;  // producer (RX cb)
-    volatile uint32_t tail;  // consumer (mixer)
-} s_fifo;
-
-static inline uint32_t usb_fifo_count(void) { return s_fifo.head - s_fifo.tail; }
-static inline uint32_t usb_fifo_space(void) {
-    return USB_FIFO_FRAMES - usb_fifo_count();
-}
+// Current streaming-interface alt setting (set in tud_audio_set_itf_cb below).
+// 1 = host opened the audio stream. Declared early so the read path can tell a
+// genuine underrun (streaming) from an idle stream (alt 0).
+static volatile uint8_t s_streaming_alt;
 
 // ---------------------------------------------------------------------------
 // Audio control state (clock + feature unit)
@@ -78,7 +88,6 @@ static void usb_recompute_gain(void) {
 }
 
 void usb_audio_init(void) {
-    memset(&s_fifo, 0, sizeof(s_fifo));
     memset(s_mute, 0, sizeof(s_mute));
     for (size_t i = 0; i < sizeof(s_volume) / sizeof(s_volume[0]); i++) {
         s_volume[i] = 0;  // 0 dB
@@ -94,113 +103,123 @@ void usb_audio_init(void) {
 void usb_audio_task(void) { tud_task(); }
 
 uint32_t usb_audio_read(frame_t *dst, uint32_t n) {
-    uint32_t avail = usb_fifo_count();
-    if (n > avail) n = avail;
+    // Pull straight from TinyUSB's EP-OUT FIFO; this read IS what makes the
+    // FIFO_COUNT feedback loop see a draining buffer. Read up to n frames.
+    static frame_t tmp[FRAMES_PER_BLOCK];
+    if (n > FRAMES_PER_BLOCK) n = FRAMES_PER_BLOCK;  // honor scratch-size contract
+    uint16_t got_bytes = tud_audio_read(tmp, (uint16_t)(n * sizeof(frame_t)));
+    uint32_t got = got_bytes / sizeof(frame_t);
+
     int32_t gain = s_gain_q15;  // snapshot (host may change it concurrently)
-    uint32_t tail = s_fifo.tail;
-    for (uint32_t i = 0; i < n; i++) {
-        frame_t f = s_fifo.buf[(tail + i) % USB_FIFO_FRAMES];
+    for (uint32_t i = 0; i < got; i++) {
         // Apply the host volume. gain is 0..32768; unity (32768) is a no-op.
-        dst[i].l = (sample_t)(((int32_t)f.l * gain) >> 15);
-        dst[i].r = (sample_t)(((int32_t)f.r * gain) >> 15);
+        dst[i].l = (sample_t)(((int32_t)tmp[i].l * gain) >> 15);
+        dst[i].r = (sample_t)(((int32_t)tmp[i].r * gain) >> 15);
     }
-    s_fifo.tail = tail + n;
-    return n;
+    return got;
 }
 
-uint32_t usb_audio_fifo_level(void) { return usb_fifo_count(); }
-
-// Current streaming-interface alt setting (set in tud_audio_set_itf_cb below).
-static volatile uint8_t s_streaming_alt;
+uint32_t usb_audio_fifo_level(void) {
+    return tud_audio_available() / sizeof(frame_t);
+}
 
 int usb_audio_connected(void) { return tud_connected() ? 1 : 0; }
 int usb_audio_mounted(void) { return tud_mounted() ? 1 : 0; }
 int usb_audio_streaming(void) { return s_streaming_alt; }
 
 // ---------------------------------------------------------------------------
-// FEEDBACK — ISOLATED, HAND-TUNE HERE ONLY.
+// FEEDBACK
 // ---------------------------------------------------------------------------
-// We let TinyUSB compute and ship the feedback value from its SOF interrupt via
-// tud_audio_feedback_params_cb() below; that's the robust default. The
-// per-loop hook here is the place to apply a measured ppm trim once the DAC is
-// running and you have a real DAC-vs-USB-frame rate estimate. Kept a no-op so
-// it can't perturb the SOF-driven feedback during bring-up.
-void usb_audio_update_feedback(void) {
-    // TODO: if hand-tuning, compute the DAC's true rate vs the USB SOF clock and
-    //   tud_audio_n_fb_set(0, q16_16_value);
-    // Nominal full-speed value for 48 kHz = 48 << 16 in 16.16 (FORMAT_CORRECTION
-    // converts to the on-wire 10.14). Trim by the measured ppm error.
-}
+// Clock recovery is fully closed-loop inside TinyUSB now: the FIFO_COUNT method
+// (selected in tud_audio_feedback_params_cb) recomputes and ships the feedback
+// value every SOF to hold the OUT FIFO half full, with no per-loop work from us.
+// This hook is therefore a no-op. It remains as the place to layer an additional
+// measured ppm trim on top via tud_audio_n_fb_set(0, q16_16) if ever needed, but
+// FIFO_COUNT alone holds the FIFO steady (verified: zero over/underruns).
+void usb_audio_update_feedback(void) {}
 
 // ===========================================================================
 // TinyUSB audio callbacks — VERIFY SIGNATURES against your TinyUSB version.
 // ===========================================================================
 
-// Tell TinyUSB how to generate the async feedback value. FREQUENCY_FIXED ships
-// a constant feedback at the DAC rate — enough to enumerate and stream; the
-// fine ppm trim is the TODO in usb_audio_update_feedback(). For a self-closing
-// loop you can switch method to AUDIO_FEEDBACK_METHOD_FIFO_COUNT (TinyUSB then
-// steers feedback to hold its OUT FIFO half full).
+// Tell TinyUSB how to generate the async feedback value. We use FIFO_COUNT —
+// the same method as the uac2_speaker_fb example — which closes the loop
+// entirely inside the driver: each SOF it nudges the feedback value to hold its
+// OUT FIFO half full, so the host's send rate tracks our true consumption rate.
+//
+// We deliberately do NOT use FREQUENCY_FIXED here. Despite the name it is not a
+// constant: it computes feedback = cycles * sample_freq / mclk_freq every SOF
+// and REQUIRES (a) mclk_freq set below and (b) the firmware feeding measured
+// MCLK cycles via tud_audio_feedback_update() from an SOF ISR. We do neither, so
+// FREQUENCY_FIXED left feedback.value pinned at 0 — the device asked the host
+// for 0 samples/frame. A running stream coasted on the host's own estimator, but
+// restarting the stream (e.g. switching videos) made the host re-read feedback,
+// get 0, and stall its rate loop — hanging host audio/video. FIFO_COUNT needs
+// only the method and sample_freq.
 // NOTE: returns void in TinyUSB 0.18.0 (the prototype has no bool return).
 void tud_audio_feedback_params_cb(uint8_t func_id, uint8_t alt_itf,
                                   audio_feedback_params_t *feedback_param) {
     (void)func_id;
     (void)alt_itf;
-    feedback_param->method = AUDIO_FEEDBACK_METHOD_FREQUENCY_FIXED;
+    feedback_param->method = AUDIO_FEEDBACK_METHOD_FIFO_COUNT;
     feedback_param->sample_freq = DAC_SAMPLE_RATE_HZ;
 }
 
-// Host audio arrived on the OUT EP. Pull it from the class FIFO into ours,
-// converting bytes -> stereo frames. On overflow we drop the newest frames
-// (never block, never advance the consumer's tail): prioritise USB latency over
-// completeness. Steady state shouldn't overflow because feedback matches rates.
+// Host audio arrived on the OUT EP. We deliberately do NOTHING here: the data
+// stays in TinyUSB's ep_out_ff and the mixer drains it via usb_audio_read() at
+// the DAC rate. Leaving it in place is what lets the FIFO_COUNT feedback loop
+// measure a real fill level (see the buffering note up top). Draining here is
+// exactly the bug that caused the "fan" dropouts.
 bool tud_audio_rx_done_pre_read_cb(uint8_t rhport, uint16_t n_bytes_received,
                                    uint8_t func_id, uint8_t ep_out,
                                    uint8_t cur_alt_setting) {
+    (void)rhport;
+    (void)n_bytes_received;
     (void)func_id;
     (void)ep_out;
     (void)cur_alt_setting;
-
-    static uint8_t tmp[CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ];
-    uint16_t want = n_bytes_received;
-    if (want > sizeof(tmp)) want = sizeof(tmp);
-
-    uint16_t got = tud_audio_read(tmp, want);
-    uint32_t frames = got / sizeof(frame_t);
-
-    const frame_t *src = (const frame_t *)tmp;
-    uint32_t space = usb_fifo_space();
-    if (frames > space) frames = space;  // drop overflow tail
-
-    uint32_t head = s_fifo.head;
-    for (uint32_t i = 0; i < frames; i++) {
-        s_fifo.buf[(head + i) % USB_FIFO_FRAMES] = src[i];
-    }
-    s_fifo.head = head + frames;
-
-    (void)rhport;
     return true;
 }
 
-// Alt-setting selected (host opened or switched the streaming interface). Clear
-// stale audio so a fresh stream starts clean.
+// Alt-setting selected (host opened or switched the streaming interface).
+// TinyUSB clears ep_out_ff itself on the interface change, so there is nothing
+// for us to reset here beyond recording the alt setting.
 bool tud_audio_set_itf_cb(uint8_t rhport, tusb_control_request_t const *p_request) {
     (void)rhport;
-    uint8_t const itf = tu_u16_low(tu_le16toh(p_request->wIndex));
     uint8_t const alt = tu_u16_low(tu_le16toh(p_request->wValue));
-    (void)itf;
-    s_streaming_alt = alt;      // 1 = host opened the audio stream
-    s_fifo.head = s_fifo.tail;  // reset FIFO (consumer-safe: both indices equal)
+    s_streaming_alt = alt;  // 1 = host opened the audio stream
     return true;
 }
 
 // Streaming EP closed (host went to alt 0). Drop buffered audio.
+//
+// CRITICAL RP2350 WORKAROUND. On this port TinyUSB manages ISO endpoints via the
+// "ISO alloc" path (TUP_DCD_EDPT_ISO_ALLOC), where usbd_edpt_close() is a no-op
+// (audio_device.c gates it out) and dcd_edpt_iso_activate() only rewrites the
+// endpoint-control register. NOTHING clears the DPRAM buffer-control AVAILABLE
+// bit. So if the host stops a stream (alt -> 0) while an OUT buffer is still
+// armed, that AVAILABLE bit stays set. When the host restarts the stream
+// (alt -> 1 — e.g. switching a YouTube video), audiod_set_interface re-arms the
+// OUT EP via usbd_edpt_xfer(); the dcd sees AVAILABLE already set and calls
+// panic("ep 01 was already available"), which locks up Core 0. USB then dies and
+// the host's audio/video hangs. (Confirmed by halting the MCU: Core 0 in LOCKUP
+// with the fault stack pointing at this exact panic.)
+//
+// Fix: clear the buffer-control registers for our streaming EP (number 1, both
+// the OUT data EP and the shared feedback IN EP) here, on close, so the next
+// alt -> 1 re-arms from a clean slate. This callback fires from the SET_INTERFACE
+// control transfer (audio_device.c:1828), before the subsequent re-open.
 bool tud_audio_set_itf_close_EP_cb(uint8_t rhport,
                                    tusb_control_request_t const *p_request) {
     (void)rhport;
     (void)p_request;
     s_streaming_alt = 0;
-    s_fifo.head = s_fifo.tail;
+
+    // Drop any stale AVAILABLE bit left in DPRAM for the OUT data EP and the
+    // feedback IN EP so re-arming on the next stream start can't trip the dcd's
+    // "already available" panic.
+    usb_dpram->ep_buf_ctrl[USB_AUDIO_EP_NUM].out = 0;
+    usb_dpram->ep_buf_ctrl[USB_AUDIO_EP_NUM].in = 0;
     return true;
 }
 

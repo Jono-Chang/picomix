@@ -81,15 +81,26 @@ extern "C" {
     TUD_AUDIO_EP_SIZE(CFG_TUD_AUDIO_FUNC_1_MAX_SAMPLE_RATE,                    \
                       CFG_TUD_AUDIO_FUNC_1_N_BYTES_PER_SAMPLE_RX,              \
                       CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX)
-// SW FIFO sized as in the example (we drain ~every ms; HS needs 8x more slack).
+// SW FIFO depth. This FIFO is the host-audio jitter/clock-recovery buffer: the
+// FIFO_COUNT feedback method steers the host to hold it HALF FULL, so its depth
+// sets the steady-state USB latency and the slack against under/overrun. At full
+// speed 16 * 196 B ≈ 784 frames, giving a ~8 ms target (half) with ~8 ms of room
+// each way — comfortably more than one I2S block (96 frames) so a slightly late
+// service-loop pump can't underrun. (HS keeps the example's 32x.)
 #define CFG_TUD_AUDIO_FUNC_1_EP_OUT_SW_BUF_SZ                                  \
-    ((TUD_OPT_HIGH_SPEED ? 32 : 4) * CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX)
+    ((TUD_OPT_HIGH_SPEED ? 32 : 16) * CFG_TUD_AUDIO_FUNC_1_EP_OUT_SZ_MAX)
 
 // Asynchronous feedback IN endpoint (host paces sends to the DAC clock).
-// FORMAT_CORRECTION matches the example (0); flip to 1 only if your host needs
-// the 10.14-format shim. This is part of the "feedback is finicky" surface.
+// FORMAT_CORRECTION must be 1 for a full-speed device talking to macOS: with it
+// off, TinyUSB ships the feedback value in 16.16 format, which per its own
+// host-compatibility table (audio_device.c, audiod_fb_send) only Linux/Windows
+// accept — macOS only accepts the 10.14 format that correction produces on FS.
+// With it off, macOS misreads the rate (48000 -> ~192000), grossly overfeeds the
+// OUT endpoint, and the CoreAudio engine periodically stalls (audio/video hangs).
+// The uac2_speaker example ships 0 because it is validated on Linux; our host is
+// macOS. This is the "feedback is finicky" surface biting.
 #define CFG_TUD_AUDIO_ENABLE_FEEDBACK_EP 1
-#define CFG_TUD_AUDIO_ENABLE_FEEDBACK_FORMAT_CORRECTION 0
+#define CFG_TUD_AUDIO_ENABLE_FEEDBACK_FORMAT_CORRECTION 1
 
 // Control buffer for class requests (clock freq / mute / volume).
 #define CFG_TUD_AUDIO_FUNC_1_CTRL_BUF_SZ 64
