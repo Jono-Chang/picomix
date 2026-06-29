@@ -161,8 +161,10 @@ control loops — is in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
   radio, and driving it from this dual-core + real-time-audio configuration
   deadlocks the radio's async/alarm machinery. A status LED on a spare RP2350
   GPIO (plain `gpio_put`, no radio) is the clean alternative — see the roadmap.
-- **USB feedback is a fixed nominal value** (`tud_audio_feedback_params_cb`); the
-  fine ppm drift-trim (`usb_audio_update_feedback`) is left as marked future work.
+- **USB clock recovery** uses TinyUSB's `FIFO_COUNT` asynchronous-feedback method
+  (`tud_audio_feedback_params_cb`), which holds the OUT FIFO half full and tracks
+  the DAC rate with no measurable over/underrun. `usb_audio_update_feedback()` is
+  a no-op hook kept only for an optional future ppm trim.
 - **Tested on:** Pico 2 W + Pimoroni Pico Audio Pack (PIM544) + Raspberry Pi
   Debug Probe, USB host = macOS, A2DP source = a phone. Other hosts/phones are
   expected to work but are unverified.

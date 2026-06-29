@@ -6,8 +6,30 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-_Nothing yet. See the README roadmap for planned work (polyphase-FIR resampler,
-AVRCP transport controls, USB feedback drift-trim, external status LED/button)._
+### Fixed
+- **USB audio no longer hangs the host or crackles.** Three bugs on the UAC2
+  asynchronous-feedback path were fixed:
+  - **Host audio/video freeze when an app restarted the stream** (e.g. switching
+    a YouTube video). On RP2350 TinyUSB closes isochronous endpoints via the ISO
+    alloc path, where `usbd_edpt_close()` is a no-op and nothing clears the USB
+    DPRAM buffer-control AVAILABLE bit; an `alt 0 → alt 1` cycle then re-armed an
+    already-armed OUT buffer and hit `panic("ep 01 was already available")`,
+    locking up Core 0 and killing USB. The streaming-close callback now clears the
+    stale buffer-control bits for the data + feedback endpoints.
+  - **Periodic "talking through a fan" dropouts.** Received audio was drained from
+    TinyUSB's OUT FIFO inside the RX callback into a private FIFO, so the
+    `FIFO_COUNT` feedback loop always saw an empty FIFO, drove the host to its
+    maximum send rate, and overflowed (~500 frames/s dropped). The mixer now reads
+    directly from TinyUSB's FIFO at the DAC rate so feedback measures the true
+    fill level; the EP-OUT FIFO depth was increased for an ~8 ms steady-state
+    target. Verified zero over/underruns.
+  - **Wrong feedback wire format on macOS.** Enabled `FORMAT_CORRECTION` so the
+    full-speed feedback value is sent in the 10.14 format macOS requires, and
+    switched the feedback method from the misused `FREQUENCY_FIXED` (which left the
+    value pinned at 0) to `FIFO_COUNT`.
+
+_See the README roadmap for planned work (polyphase-FIR resampler, AVRCP transport
+controls, external status LED/button)._
 
 ## [0.1.0] — 2026-06-26
 
