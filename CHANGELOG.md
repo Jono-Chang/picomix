@@ -49,5 +49,5 @@ phone.
 - USB feedback reports a fixed nominal rate; the fine ppm drift-trim is future
   work.
 
-[Unreleased]: https://github.com/OWNER/picomix/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/OWNER/picomix/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Jono-Chang/picomix/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Jono-Chang/picomix/releases/tag/v0.1.0

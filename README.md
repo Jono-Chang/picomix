@@ -4,11 +4,8 @@
 same time — and mixes both live to a 3.5 mm jack.**
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![Build](https://github.com/OWNER/picomix/actions/workflows/build.yml/badge.svg)](https://github.com/OWNER/picomix/actions/workflows/build.yml)
+[![Build](https://github.com/Jono-Chang/picomix/actions/workflows/build.yml/badge.svg)](https://github.com/Jono-Chang/picomix/actions/workflows/build.yml)
 [![Board: Pico 2 W](https://img.shields.io/badge/board-Pico%202%20W%20(RP2350)-c51a4a.svg)](https://www.raspberrypi.com/products/raspberry-pi-pico-2/)
-
-> Replace `OWNER` in the badge/links above with your GitHub user/org once the
-> repo is pushed.
 
 Plug picomix into a computer over USB and it enumerates as a stereo **USB Audio
 Class 2.0** speaker. Pair a phone over **Classic Bluetooth** and it shows up as
