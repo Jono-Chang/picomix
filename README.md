@@ -13,6 +13,19 @@ an **A2DP** sink. Whatever the computer plays *and* whatever the phone plays are
 **summed in real time** (not source-switched) and sent out the jack on a Pimoroni
 Pico Audio Pack.
 
+```mermaid
+flowchart LR
+    PC["💻 Computer / console<br/><i>selects “picomix” as its speaker</i>"]
+    PHONE["📱 Phone<br/><i>pairs with “picomix”</i>"]
+
+    BOX["<b>picomix</b><br/>Pico 2 W + Pico Audio Pack<br/><i>sums both sources live</i>"]
+    HP["🎧 Wired headphones<br/>or powered speakers"]
+
+    PC -->|"USB cable<br/>(audio + power)"| BOX
+    PHONE -.->|"Bluetooth (A2DP)"| BOX
+    BOX -->|"3.5 mm jack"| HP
+```
+
 That's the genuinely novel part: most "USB DAC" or "Bluetooth receiver" projects
 do one or the other. picomix runs **both sink stacks concurrently on the two
 RP2350 cores** and mixes their output on a single $7 chip, no extra hardware.
