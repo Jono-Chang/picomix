@@ -30,7 +30,7 @@ That's the genuinely novel part: most "USB DAC" or "Bluetooth receiver" projects
 do one or the other. picomix runs **both sink stacks concurrently on the two
 RP2350 cores** and mixes their output on a single $7 chip, no extra hardware.
 
-<img width="2656" height="1992" alt="image" src="https://github.com/user-attachments/assets/3e36237f-05a0-4a54-94d3-180ccb8aa546" />
+<img width="3400" height="1912" alt="image" src="https://github.com/user-attachments/assets/1982a687-2dd4-4d39-b411-b385c089744c" />
 
 ## Features
 
