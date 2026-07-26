@@ -7,7 +7,7 @@ same time — and mixes both live to a 3.5 mm jack.**
 [![Build](https://github.com/Jono-Chang/picomix/actions/workflows/build.yml/badge.svg)](https://github.com/Jono-Chang/picomix/actions/workflows/build.yml)
 [![Board: Pico 2 W](https://img.shields.io/badge/board-Pico%202%20W%20(RP2350)-c51a4a.svg)](https://www.raspberrypi.com/products/raspberry-pi-pico-2/)
 
-Plug picomix into a computer over USB and it enumerates as a stereo **USB Audio
+Plug picomix into a computer or console over USB and it enumerates as a stereo **USB Audio
 Class 2.0** speaker. Pair a phone over **Classic Bluetooth** and it shows up as
 an **A2DP** sink. Whatever the computer plays *and* whatever the phone plays are
 **summed in real time** (not source-switched) and sent out the jack on a Pimoroni
@@ -17,11 +17,7 @@ That's the genuinely novel part: most "USB DAC" or "Bluetooth receiver" projects
 do one or the other. picomix runs **both sink stacks concurrently on the two
 RP2350 cores** and mixes their output on a single $7 chip, no extra hardware.
 
-## Demo
-
-> 📷 **TODO:** add a photo of the assembled board and a short clip / audio sample
-> of USB + Bluetooth mixing. (No asset committed yet — placeholder intentionally
-> left so nothing here is fabricated.)
+<img width="2656" height="1992" alt="image" src="https://github.com/user-attachments/assets/3e36237f-05a0-4a54-94d3-180ccb8aa546" />
 
 ## Features
 
